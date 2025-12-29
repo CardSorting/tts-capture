@@ -27,7 +27,9 @@ const rateInput = document.getElementById('rateInput');
 const rateValue = document.getElementById('rateValue');
 const ttsSource = document.getElementById('ttsSource');
 const apiKeyInput = document.getElementById('apiKey');
+
 const apiKeyContainer = document.getElementById('apiKeyContainer');
+const autoPlayCheckbox = document.getElementById('autoPlayCheckbox');
 
 // VoiceManager is now loaded from voice_manager.js
 const voiceManager = new VoiceManager(voiceSelect, ttsSource);
@@ -80,6 +82,12 @@ function setupEventListeners() {
     saveSettings();
     updateLiveSettings();
   });
+
+
+  autoPlayCheckbox.addEventListener('change', () => {
+    saveSettings();
+    updateLiveSettings();
+  });
 }
 
 function toggleApiKeyInput() {
@@ -100,8 +108,10 @@ function saveSettings() {
     voiceName: voiceSelect.value,
     rate: parseFloat(rateInput.value),
     source: ttsSource.value,
+    source: ttsSource.value,
     apiKey: apiKeyInput.value,
-    lang: voiceSelect.selectedOptions[0]?.dataset.lang
+    lang: voiceSelect.selectedOptions[0]?.dataset.lang,
+    autoPlay: autoPlayCheckbox.checked
   };
   voiceManager.saveSettings(settings);
 }
@@ -123,6 +133,9 @@ async function loadSettings() {
   if (settings.rate) {
     rateInput.value = settings.rate;
     rateValue.textContent = settings.rate;
+  }
+  if (settings.autoPlay) {
+    autoPlayCheckbox.checked = settings.autoPlay;
   }
 
   toggleApiKeyInput();
@@ -187,7 +200,8 @@ async function updateLiveSettings() {
           rate: parseFloat(rateInput.value),
           source: ttsSource.value,
           apiKey: apiKeyInput.value,
-          lang: voiceSelect.selectedOptions[0]?.dataset.lang
+          lang: voiceSelect.selectedOptions[0]?.dataset.lang,
+          autoPlay: autoPlayCheckbox.checked
         }
       });
     } catch (error) {
@@ -295,7 +309,8 @@ async function handleDownloadZip() {
         rate: parseFloat(rateInput.value),
         source: ttsSource.value,
         apiKey: apiKeyInput.value,
-        lang: voiceSelect.selectedOptions[0]?.dataset.lang || 'en-US'
+        lang: voiceSelect.selectedOptions[0]?.dataset.lang || 'en-US',
+        autoPlay: autoPlayCheckbox.checked
       }
     });
     // Note: Progress updates come via onMessage
@@ -589,7 +604,8 @@ async function handleSingleDownload(index) {
         rate: parseFloat(rateInput.value),
         source: ttsSource.value,
         apiKey: apiKeyInput.value,
-        lang: voiceSelect.selectedOptions[0]?.dataset.lang
+        lang: voiceSelect.selectedOptions[0]?.dataset.lang,
+        autoPlay: autoPlayCheckbox.checked
       }
     });
   } catch (error) {
@@ -679,6 +695,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       setTimeout(() => {
         updateStatus(); // Reset to ready/playing state
       }, 3000);
+      break;
+
+    case 'newMessageFound':
+      // Auto-add new message to the list
+      allMessages.push(message.text);
+
+      // Update count
+      messageCountDiv.textContent = `Found ${allMessages.length} message(s)`;
+
+      // Refresh list if we are on the last page or just auto-update
+      // If we are on the last page, we might want to show it? 
+      // For simplicity, just re-render if we are on the page that would show this new item
+      const totalPages = Math.ceil(allMessages.length / ITEMS_PER_PAGE);
+      if (currentPage === totalPages) {
+        renderCurrentPage();
+      }
       break;
   }
 });

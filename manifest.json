@@ -25,6 +25,7 @@
         "config.js",
         "downloader.js",
         "voice_manager.js",
+        "autoplay_manager.js",
         "content.js"
       ],
       "css": [

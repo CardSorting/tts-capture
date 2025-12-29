@@ -376,6 +376,7 @@ class SpeakerIconManager {
       Logger.warn("XPath search failed", e);
     }
 
+    const newContainers = [];
     containers.forEach(container => {
       // Double check validity - must have some content
       const markdownDiv = container.querySelector('.markdown') || container.querySelector('.prose') || container;
@@ -393,8 +394,11 @@ class SpeakerIconManager {
       const controls = this.createControls();
       // Append to container
       container.appendChild(controls);
-      // NOTE: No individual event listener attached here anymore.
+
+      newContainers.push(container);
     });
+
+    return newContainers;
   }
 
   handleGlobalClick(e) {
@@ -517,7 +521,12 @@ class SpeakerIconManager {
         }
       }
       if (shouldInject) {
-        this.injectIcons();
+        const newContainers = this.injectIcons();
+        if (newContainers && newContainers.length > 0) {
+          newContainers.forEach(container => {
+            this.ttsReader.handleNewMessageFound(container);
+          });
+        }
       }
     });
 
@@ -576,12 +585,26 @@ class ChatGPTTTSReader {
     this.source = 'system'; // 'system' or 'openai'
     this.apiKey = '';
     this.playOnce = false;
+    this.autoPlay = false;
 
     // Initialize Downloader
     this.downloadManager = new DownloadManager(this);
 
     // Initialize Settings from Storage
     this.loadSettings();
+
+    // Initialize AutoPlay Manager
+    this.autoPlayManager = new AutoPlayManager({
+      onMessageComplete: (text, container) => {
+        if (!this.isPlaying) {
+          Logger.info("Auto-play started via Manager");
+          this.playAdHoc(text, () => {
+            Logger.info("Auto-play complete");
+          });
+        }
+      },
+      onDebugLog: Logger.debug
+    });
 
     // Listen for storage changes
     chrome.storage.onChanged.addListener((changes, area) => {
@@ -703,6 +726,25 @@ class ChatGPTTTSReader {
     } catch (error) {
       Logger.error("Single download failed", error);
       this.notifyError(`Download failed: ${error.message}`);
+    }
+  }
+
+  // --- NEW: Auto-Play Logic ---
+  handleNewMessageFound(container) {
+    const markdownDiv = container.querySelector('.markdown') || container.querySelector('.prose'); // || container; 
+    // Fallback: if no markdown div, maybe use container text directly but be careful of buttons
+    const text = markdownDiv ? (markdownDiv.textContent || markdownDiv.innerText) : "";
+
+    if (!text) return;
+
+    // Notify Popup to auto-add
+    this.sendMessage({
+      type: 'newMessageFound',
+      text: text
+    });
+
+    if (this.autoPlay) {
+      this.autoPlayManager.handleNewMessage(container);
     }
   }
 
@@ -1025,6 +1067,7 @@ class ChatGPTTTSReader {
     if (settings.rate !== undefined) this.rate = Number(settings.rate);
     if (settings.source !== undefined) this.source = settings.source;
     if (settings.lang !== undefined) this.lang = settings.lang;
+    if (settings.autoPlay !== undefined) this.autoPlay = settings.autoPlay;
 
     // Propagate to internal client if needed
     if (this.source === 'openai') {
@@ -1302,6 +1345,9 @@ class ChatGPTTTSReader {
     }
     if (this.iconManager) {
       this.iconManager.dispose();
+    }
+    if (this.autoPlayManager) {
+      this.autoPlayManager.dispose();
     }
   }
 
