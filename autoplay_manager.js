@@ -2,7 +2,7 @@
 
 /**
  * Manages the auto-play functionality, specifically monitoring message containers
- * for completion of streaming text before triggering playback.
+ * for completion of streaming text before triggering playback..
  */
 class AutoPlayManager {
     /**
@@ -15,11 +15,16 @@ class AutoPlayManager {
         this.debugLog = config.onDebugLog || console.log;
 
         // Track active observers to prevent memory leaks
-        // Map<ContainerElement, { observer: MutationObserver, timeout: TimeoutID }>
+        // Map<ContainerElement, { observer: MutationObserver, timeout: TimeoutID, safetyTimeout: TimeoutID }>
         this.activeMonitors = new Map();
 
         // Constants
         this.DEBOUNCE_DELAY_MS = 2000;
+        this.MAX_WAIT_TIME_MS = 300000; // 5 minutes max wait safety
+        this.CLEANUP_INTERVAL_MS = 10000; // Check for detached nodes every 10s
+
+        // Start periodic cleanup
+        this.cleanupInterval = setInterval(() => this.checkDetachedNodes(), this.CLEANUP_INTERVAL_MS);
     }
 
     /**
@@ -44,6 +49,7 @@ class AutoPlayManager {
      */
     monitorMessage(container) {
         let timeoutId;
+        let safetyTimeoutId;
 
         const onComplete = () => {
             this.cleanupMonitor(container);
@@ -74,8 +80,26 @@ class AutoPlayManager {
         // Set initial timeout (in case it was already done or paused)
         timeoutId = setTimeout(onComplete, this.DEBOUNCE_DELAY_MS);
 
+        // Set Safety Timeout (Hard stop)
+        safetyTimeoutId = setTimeout(() => {
+            this.debugLog('AutoPlayManager: Safety timeout reached. Stopping monitor.');
+            this.cleanupMonitor(container);
+        }, this.MAX_WAIT_TIME_MS);
+
         // Track state
-        this.activeMonitors.set(container, { observer, timeoutId });
+        this.activeMonitors.set(container, { observer, timeoutId, safetyTimeoutId });
+    }
+
+    /**
+     * Periodically checks for and removes monitors on detached nodes.
+     */
+    checkDetachedNodes() {
+        for (const [container, _] of this.activeMonitors) {
+            if (!document.body.contains(container)) {
+                this.debugLog('AutoPlayManager: Detected detached node, cleaning up.');
+                this.cleanupMonitor(container);
+            }
+        }
     }
 
     /**
@@ -86,6 +110,7 @@ class AutoPlayManager {
         const monitor = this.activeMonitors.get(container);
         if (monitor) {
             if (monitor.timeoutId) clearTimeout(monitor.timeoutId);
+            if (monitor.safetyTimeoutId) clearTimeout(monitor.safetyTimeoutId);
             if (monitor.observer) monitor.observer.disconnect();
             this.activeMonitors.delete(container);
         }
@@ -106,5 +131,9 @@ class AutoPlayManager {
      */
     dispose() {
         this.reset();
+        if (this.cleanupInterval) {
+            clearInterval(this.cleanupInterval);
+            this.cleanupInterval = null;
+        }
     }
 }
