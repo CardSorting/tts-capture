@@ -1,0 +1,194 @@
+'use strict';
+
+/**
+ * VoiceManager handles voice listings, sorting, and persistence of TTS settings.
+ * It is designed to be shared between popup and content scripts.
+ */
+class VoiceManager {
+    constructor(voiceSelectElement = null, sourceSelectElement = null) {
+        this.voiceSelect = voiceSelectElement;
+        this.sourceSelect = sourceSelectElement;
+        this.systemVoices = [];
+        this.openaiVoices = [
+            { name: 'alloy', lang: 'en-US', gender: 'neutral' },
+            { name: 'echo', lang: 'en-US', gender: 'male' },
+            { name: 'fable', lang: 'en-US', gender: 'neutral' },
+            { name: 'onyx', lang: 'en-US', gender: 'male' },
+            { name: 'nova', lang: 'en-US', gender: 'female' },
+            { name: 'shimmer', lang: 'en-US', gender: 'female' }
+        ];
+        this.preferredVoice = null;
+        this.isInitialized = false;
+        this.loading = true;
+        this.onVoicesLoaded = null; // Callback for when voices are ready
+    }
+
+    initialize() {
+        this.updateSystemVoices();
+
+        // Safety polling for system voices
+        if (this.systemVoices.length === 0) {
+            const poller = setInterval(() => {
+                this.updateSystemVoices();
+                if (this.systemVoices.length > 0) {
+                    clearInterval(poller);
+                    this.finishLoading();
+                }
+            }, 500);
+
+            // Timeout after 5 seconds
+            setTimeout(() => {
+                clearInterval(poller);
+                if (this.loading) {
+                    this.finishLoading();
+                }
+            }, 5000);
+        } else {
+            this.finishLoading();
+        }
+
+        if (window.speechSynthesis) {
+            window.speechSynthesis.onvoiceschanged = () => {
+                this.updateSystemVoices();
+                if (this.sourceSelect && this.sourceSelect.value === 'system') {
+                    this.render();
+                }
+            };
+        }
+    }
+
+    finishLoading() {
+        this.loading = false;
+        this.render();
+        if (this.onVoicesLoaded) {
+            this.onVoicesLoaded();
+        }
+        this.isInitialized = true;
+    }
+
+    updateSystemVoices() {
+        if (!window.speechSynthesis) return;
+
+        const voices = window.speechSynthesis.getVoices();
+        if (voices.length > 0) {
+            this.systemVoices = voices.sort((a, b) => {
+                const getScore = (voice) => {
+                    let score = 0;
+                    const name = voice.name.toLowerCase();
+                    if (voice.lang.startsWith('en')) score += 5;
+                    if (name.includes('natural')) score += 4;
+                    if (name.includes('premium')) score += 3;
+                    if (name.includes('google')) score += 2;
+                    if (name.includes('enhanced')) score += 1;
+                    return score;
+                };
+                return getScore(b) - getScore(a);
+            });
+        }
+    }
+
+    getLangForVoice(voiceName) {
+        if (!this.systemVoices.length) return null;
+        const voice = this.systemVoices.find(v => v.name === voiceName);
+        return voice ? voice.lang : null;
+    }
+
+    setSource(source) {
+        this.render();
+    }
+
+    setPreferredVoice(voiceName) {
+        this.preferredVoice = voiceName;
+    }
+
+    isLoading() {
+        return this.loading;
+    }
+
+    /**
+     * Renders the voice options into the select element.
+     * Only works if voiceSelect is provided (Popup context).
+     */
+    render() {
+        if (!this.voiceSelect || !this.sourceSelect) return;
+
+        this.voiceSelect.innerHTML = '';
+        const mode = this.sourceSelect.value;
+
+        if (mode === 'openai') {
+            this.openaiVoices.forEach(voice => {
+                const option = document.createElement('option');
+                option.textContent = `OpenAI - ${voice.name} (${voice.gender})`;
+                option.value = voice.name;
+                option.dataset.lang = voice.lang;
+                this.voiceSelect.appendChild(option);
+            });
+        } else {
+            if (this.loading && this.systemVoices.length === 0) {
+                const option = document.createElement('option');
+                option.textContent = "Loading voices...";
+                this.voiceSelect.appendChild(option);
+                return;
+            }
+
+            if (this.systemVoices.length === 0) {
+                const option = document.createElement('option');
+                option.textContent = "No system voices found";
+                this.voiceSelect.appendChild(option);
+            } else {
+                this.systemVoices.forEach(voice => {
+                    const option = document.createElement('option');
+                    let label = `${voice.name} (${voice.lang})`;
+                    if (voice.name.toLowerCase().match(/(google|premium|natural|enhanced)/)) {
+                        label = `✨ ${label}`;
+                    }
+                    option.textContent = label;
+                    option.value = voice.name;
+                    option.dataset.lang = voice.lang;
+                    this.voiceSelect.appendChild(option);
+                });
+            }
+        }
+
+        // Attempt to select preferred voice
+        if (this.preferredVoice) {
+            this.selectVoice(this.preferredVoice);
+        }
+    }
+
+    selectVoice(voiceName) {
+        if (!this.voiceSelect) return;
+
+        const normalize = s => s.replace(/\u00A0/g, ' ').trim();
+        const target = normalize(voiceName);
+        const options = Array.from(this.voiceSelect.options);
+
+        const match = options.find(opt => normalize(opt.value) === target);
+        if (match) {
+            this.voiceSelect.value = match.value;
+        }
+    }
+
+    async loadSettings() {
+        return new Promise((resolve) => {
+            chrome.storage.local.get(['ttsSettings'], (result) => {
+                resolve(result.ttsSettings || {});
+            });
+        });
+    }
+
+    async saveSettings(settings) {
+        // Prevent saving "Loading..." state
+        if (this.loading && settings.source === 'system') return;
+
+        await chrome.storage.local.set({ ttsSettings: settings });
+    }
+}
+
+// Export for module usage if needed (though mostly loaded via script tag)
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = VoiceManager;
+} else {
+    // Ensure global availability
+    window.VoiceManager = VoiceManager;
+}

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChatGPT TTS Reader</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+  <div class="container">
+    <h1>ChatGPT TTS Reader</h1>
+
+    <div class="status-section">
+      <div id="status" class="status">Ready</div>
+      <div id="messageCount" class="message-count"></div>
+    </div>
+
+    <div class="settings-section">
+      <div class="control-group">
+        <label for="ttsSource">Voice Source:</label>
+        <select id="ttsSource">
+          <option value="system">System Voices (Free)</option>
+          <option value="openai">OpenAI Neural (Requires Key)</option>
+        </select>
+      </div>
+
+      <div class="control-group" id="apiKeyContainer" style="display: none;">
+        <label for="apiKey">OpenAI API Key:</label>
+        <input type="password" id="apiKey" placeholder="sk-..."></input>
+      </div>
+
+      <div class="control-group">
+        <label for="voiceSelect">Voice:</label>
+        <select id="voiceSelect" class="form-control"></select>
+      </div>
+      <div class="control-group">
+        <label for="rateInput">Speed: <span id="rateValue">1.0</span>x</label>
+        <input type="range" id="rateInput" min="0.5" max="2.0" step="0.1" value="1.0">
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn" class="btn btn-primary">Start Reading</button>
+      <button id="pauseBtn" class="btn btn-secondary" disabled>Pause</button>
+      <button id="resumeBtn" class="btn btn-secondary" disabled>Resume</button>
+      <button id="stopBtn" class="btn btn-danger" disabled>Stop</button>
+      <button id="downloadBtn" class="btn btn-secondary">Download ZIP</button>
+    </div>
+
+    <div class="info-section">
+      <p class="info-text">
+        This extension finds all instances of "ChatGPT said:" on the current page and reads them aloud.
+      </p>
+      <button id="findBtn" class="btn btn-link">Find Messages</button>
+    </div>
+
+    <div id="messagesList" class="messages-list"></div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="voice_manager.js"></script>
+  <script src="popup.js"></script>
+</body>
+
+</html>

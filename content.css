@@ -1,0 +1,93 @@
+/* Speaker Icon Styles */
+.tts-icon-container {
+  position: absolute;
+  top: 10px;
+  right: -30px;
+  /* Adjust as needed */
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 1000;
+}
+
+.tts-speaker-icon,
+.tts-download-icon {
+  width: 24px;
+  height: 24px;
+  padding: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.3;
+  transition: all 0.2s ease;
+  color: #8e8ea0;
+}
+
+/* On mobile or small screens, might need adjustment */
+@media (max-width: 768px) {
+  .tts-icon-container {
+    right: 0;
+    top: -24px;
+    flex-direction: row;
+    /* Horizontal on mobile maybe? or keep column */
+  }
+}
+
+/* Ensure container has relative positioning for absolute icon */
+[data-message-author-role="assistant"],
+article {
+  position: relative !important;
+  overflow: visible !important;
+}
+
+/* On hover of the message container or the icon, show fully */
+/* On hover of the message container or the icon, show fully */
+[data-message-author-role="assistant"]:hover .tts-speaker-icon,
+[data-message-author-role="assistant"]:hover .tts-download-icon,
+.tts-icon-container:hover .tts-speaker-icon,
+.tts-icon-container:hover .tts-download-icon {
+  opacity: 1;
+}
+
+.tts-speaker-icon:hover,
+.tts-download-icon:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+  /* Light hover background */
+  transform: scale(1.1);
+  color: #10a37f;
+  /* Green on hover */
+}
+
+.tts-speaker-icon svg,
+.tts-download-icon svg {
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+  /* color: #8e8ea0; Inherited from parent */
+}
+
+.tts-speaker-icon.active {
+  opacity: 1;
+}
+
+.tts-speaker-icon.active svg {
+  color: #10a37f;
+  /* ChatGPT Green */
+  animation: pulse 1.5s infinite ease-in-out;
+}
+
+@keyframes pulse {
+  0% {
+    transform: scale(1);
+  }
+
+  50% {
+    transform: scale(1.1);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
