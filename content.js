@@ -1288,8 +1288,16 @@ class ChatGPTTTSReader {
 
       utterance.onerror = (e) => {
         clearTimeout(timeoutId);
-        Logger.error("SpeechSynthesis error", e);
-        resolve(); // Continue even on error
+
+        // Differentiate expected interruptions from actual errors
+        if (e.error === 'interrupted' || e.error === 'canceled') {
+          Logger.warn("SpeechSynthesis interrupted/canceled");
+          resolve();
+        } else {
+          Logger.error("SpeechSynthesis error event:", e.error);
+          // prevent rapid error loop
+          setTimeout(resolve, 500);
+        }
       };
 
       this.synthesis.speak(utterance);
