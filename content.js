@@ -72,7 +72,7 @@ class OpenAITTSClient {
         if (activeItem.index !== this.lastReportedIndex) {
           this.lastReportedIndex = activeItem.index;
           if (this.onPlaybackStatusChange) {
-            this.onPlaybackStatusChange(activeItem.meta);
+            this.onPlaybackStatusChange(activeItem.meta, activeItem.text);
           }
         }
       }
@@ -219,6 +219,7 @@ class OpenAITTSClient {
       startTime,
       endTime,
       meta: metadata,
+      text: metadata.text,
       index: metadata.chunkIndex // simpler tracking
     });
 
@@ -571,12 +572,17 @@ class ChatGPTTTSReader {
     this.voiceManager = new VoiceManager(); // For settings management
 
     // Bind the progress callback
-    this.openAIClient.onPlaybackStatusChange = (meta) => {
+    this.openAIClient.onPlaybackStatusChange = (meta, text) => {
       this.currentChunkIndex = meta.chunkIndex;
       this.sendMessage({
         type: 'progress',
         status: this.getStatus()
       });
+
+      // Broadcast caption to overlay
+      if (text) {
+        this.broadcastCaption(text);
+      }
     };
 
     // Preferences
@@ -646,7 +652,9 @@ class ChatGPTTTSReader {
     this.onCompleteCallback = onComplete; // Store callback
 
     this.queueMessage(0);
-    this.speakNext();
+    this.queueMessage(0);
+    // this.speakNext() is legacy stub. Use startProcessingQueue to kick off loops (including captions)
+    this.startProcessingQueue();
   }
 
   // --- NEW: Download as ZIP ---
@@ -1206,7 +1214,8 @@ class ChatGPTTTSReader {
             await this.openAIClient.scheduleAudio(
               item.data,
               {
-                chunkIndex: this.currentChunkIndex // This will be emitted when played
+                chunkIndex: this.currentChunkIndex, // This will be emitted when played
+                text: item.text
               }
             );
             if (!this.isPlaying) return; // Guard
@@ -1230,6 +1239,7 @@ class ChatGPTTTSReader {
             });
 
             try {
+              this.broadcastCaption(item.text);
               await this.speakSystem(item.text);
               if (!this.isPlaying) {
                 this.isPlayingAudio = false;
@@ -1333,6 +1343,7 @@ class ChatGPTTTSReader {
     if (this.iconManager) this.iconManager.reset();
 
     if (notify) this.notifyStopped();
+    this.broadcastClear();
   }
 
   /**
@@ -1406,6 +1417,19 @@ class ChatGPTTTSReader {
       currentChunk: this.currentChunkIndex,
       totalChunks: this.totalChunksInMessage
     };
+  }
+
+  broadcastCaption(text) {
+    this.sendMessage({
+      action: 'captionUpdate',
+      text: text
+    });
+  }
+
+  broadcastClear() {
+    this.sendMessage({
+      action: 'captionClear'
+    });
   }
 }
 

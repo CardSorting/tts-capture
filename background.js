@@ -16,6 +16,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             .catch(error => sendResponse({ success: false, error: error.message }));
         return true;
     }
+    if (request.action === 'openOverlay') {
+        handleOpenOverlay()
+            .then(sendResponse)
+            .catch(error => sendResponse({ success: false, error: error.message }));
+        return true;
+    }
+    if (request.action === 'captionUpdate' || request.action === 'captionClear') {
+        // Relay to all other parts of the extension (like the overlay page)
+        chrome.runtime.sendMessage(request).catch(() => { });
+        return false;
+    }
 });
 
 async function handleProxyFetch(request) {
@@ -78,4 +89,40 @@ function blobToBase64(blob) {
         reader.onerror = reject;
         reader.readAsDataURL(blob);
     });
+}
+
+let overlayWindowId = null;
+
+chrome.windows.onRemoved.addListener((windowId) => {
+    if (windowId === overlayWindowId) {
+        overlayWindowId = null;
+    }
+});
+
+async function handleOpenOverlay() {
+    if (overlayWindowId !== null) {
+        try {
+            // Check if window still exists
+            const win = await chrome.windows.get(overlayWindowId);
+            if (win) {
+                // Already open, close it (Toggle off)
+                await chrome.windows.remove(overlayWindowId);
+                overlayWindowId = null;
+                return { success: true, message: 'Overlay closed' };
+            }
+        } catch (e) {
+            // Window doesn't exist anymore
+            overlayWindowId = null;
+        }
+    }
+
+    // Create new window (Toggle on)
+    const win = await chrome.windows.create({
+        url: 'overlay.html',
+        type: 'popup',
+        width: 800,
+        height: 400
+    });
+    overlayWindowId = win.id;
+    return { success: true, message: 'New overlay created' };
 }

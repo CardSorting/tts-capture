@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ChatGPT TTS Overlay</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+
+        :root {
+            --bg-color: transparent;
+            --text-color: #ffffff;
+            --secondary-color: rgba(255, 255, 255, 0.7);
+            --accent-color: #10a37f;
+            /* ChatGPT Green */
+            --shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            --text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.8);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-end;
+            align-items: center;
+            overflow: hidden;
+            padding: 40px;
+        }
+
+        #caption-container {
+            width: 100%;
+            max-width: 1200px;
+            text-align: center;
+            /* Use Grid to overlap captions perfectly */
+            display: grid;
+            grid-template-columns: 1fr;
+            grid-template-rows: 1fr;
+            /* Fixed min-height to prevent jumping (accommodates ~3 lines) */
+            min-height: 180px;
+            align-items: end;
+            /* Align text to bottom */
+            justify-items: center;
+            /* Remove gap as they overlap */
+            /* animation: fadeIn 0.5s ease-out; -- Moved to JS or managed by elements */
+        }
+
+        .caption-text {
+            /* Grid positioning: stack them */
+            grid-column: 1;
+            grid-row: 1;
+            width: 100%;
+
+            font-size: 2.8rem;
+            font-weight: 800;
+            line-height: 1.25;
+            /* Strong Outline for readability on any background */
+            text-shadow:
+                3px 3px 0 #000,
+                -1px -1px 0 #000,
+                1px -1px 0 #000,
+                -1px 1px 0 #000,
+                1px 1px 0 #000;
+            /* Modern smooth transition - reduced bounce for eye comfort */
+            /* was: cubic-bezier(0.34, 1.56, 0.64, 1) */
+            transition: all 0.35s cubic-bezier(0.25, 1, 0.5, 1);
+            opacity: 0;
+            transform: translateY(15px);
+            /* Reduced movement */
+            filter: blur(2px);
+            /* Reduced blur */
+
+            color: white;
+            padding: 0 10px;
+            pointer-events: none;
+            /* Let clicks pass through if needed */
+        }
+
+        .caption-text.active {
+            opacity: 1;
+            transform: translateY(0);
+            filter: blur(0);
+        }
+
+        .caption-text.exit {
+            opacity: 0;
+            transform: translateY(-15px);
+            /* Slide up gently */
+            filter: blur(5px);
+        }
+
+        .secondary-caption {
+            font-size: 1.5rem;
+            color: var(--secondary-color);
+            font-weight: 400;
+            visibility: hidden;
+            /* Reserve space but hide until needed */
+        }
+
+        /* Controls for OBS Setup (Hidden by Default) */
+        #debug-controls {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(10px);
+            padding: 15px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            font-size: 0.8rem;
+            z-index: 100;
+            display: none;
+            /* Toggle this via URL param or key */
+        }
+
+        body.show-debug #debug-controls {
+            display: block;
+        }
+
+        .control-group {
+            margin-bottom: 10px;
+        }
+
+        button {
+            background: var(--accent-color);
+            color: white;
+            border: none;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            margin-right: 5px;
+        }
+
+        button:hover {
+            opacity: 0.9;
+        }
+
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+            }
+
+            to {
+                opacity: 1;
+            }
+        }
+
+        /* Chroma settings */
+        body.chroma-green {
+            background-color: #00ff00 !important;
+        }
+
+        body.chroma-blue {
+            background-color: #0000ff !important;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="debug-controls">
+        <div class="control-group">
+            <p>Background: </p>
+            <button id="bg-transparent">Transparent</button>
+            <button id="bg-green">Green</button>
+            <button id="bg-blue">Blue</button>
+        </div>
+        <div class="control-group">
+            <p>Test Content: </p>
+            <button id="test-btn">Test Animation</button>
+        </div>
+        <p style="opacity: 0.6">Press 'D' to hide this menu</p>
+    </div>
+
+    <div id="caption-container">
+        <!-- Two buffers for double-buffered cross-fading -->
+        <div id="caption-buffer-1" class="caption-text">Waiting for ChatGPT TTS...</div>
+        <div id="caption-buffer-2" class="caption-text"></div>
+    </div>
+
+    <script src="overlay.js"></script>
+</body>
+
+</html>

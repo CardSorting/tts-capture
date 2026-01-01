@@ -18,6 +18,7 @@ const pauseBtn = document.getElementById('pauseBtn');
 const resumeBtn = document.getElementById('resumeBtn');
 const stopBtn = document.getElementById('stopBtn');
 const downloadBtn = document.getElementById('downloadBtn');
+const overlayBtn = document.getElementById('overlayBtn');
 const findBtn = document.getElementById('findBtn');
 const statusDiv = document.getElementById('status');
 const messageCountDiv = document.getElementById('messageCount');
@@ -56,6 +57,7 @@ function setupEventListeners() {
   resumeBtn.addEventListener('click', handleResume);
   stopBtn.addEventListener('click', handleStop);
   downloadBtn.addEventListener('click', handleDownloadZip);
+  overlayBtn.addEventListener('click', handleOpenOverlay);
   findBtn.addEventListener('click', handleFindMessages);
 
   rateInput.addEventListener('input', (e) => {
@@ -714,4 +716,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       break;
   }
 });
+
+async function handleOpenOverlay() {
+  try {
+    const response = await chrome.runtime.sendMessage({ action: 'openOverlay' });
+    if (chrome.runtime.lastError) {
+      console.error("Runtime error sending openOverlay:", chrome.runtime.lastError);
+      return;
+    }
+    console.log("Overlay toggle response:", response);
+
+    if (!response) {
+      alert("Please reload the extension to enable the overlay (Background script outdated).");
+    } else if (!response.success) {
+      console.error("Overlay error:", response.error);
+    }
+  } catch (e) {
+    console.error("Exception in handleOpenOverlay:", e);
+    alert("Error opening overlay. Check console.");
+  }
+}
 
