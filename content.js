@@ -651,7 +651,7 @@ class ChatGPTTTSReader {
     this.isPaused = false;
     this.onCompleteCallback = onComplete; // Store callback
 
-    this.queueMessage(0);
+    this.playOnce = true; // Ensure we don't try to go to next message
     this.queueMessage(0);
     // this.speakNext() is legacy stub. Use startProcessingQueue to kick off loops (including captions)
     this.startProcessingQueue();
@@ -1411,8 +1411,19 @@ class ChatGPTTTSReader {
   }
 
   sendMessage(data) {
-    if (chrome && chrome.runtime) {
-      chrome.runtime.sendMessage(data).catch(() => { });
+    try {
+      // Check if runtime is still valid
+      if (chrome && chrome.runtime && chrome.runtime.id) {
+        chrome.runtime.sendMessage(data).catch(err => {
+          // Catch "Extension context invalidated" in promise rejection too
+          if (err.message.includes('Extension context invalidated')) {
+            console.warn('TTS Extension context invalidated. Reload page.');
+          }
+        });
+      }
+    } catch (e) {
+      // Synchronous context error
+      console.warn('TTS Extension context invalidated. Reload page.');
     }
   }
 
