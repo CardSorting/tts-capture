@@ -72,7 +72,13 @@ class OpenAITTSClient {
         if (activeItem.index !== this.lastReportedIndex) {
           this.lastReportedIndex = activeItem.index;
           if (this.onPlaybackStatusChange) {
-            this.onPlaybackStatusChange(activeItem.meta, activeItem.text);
+            // Pass the whole item or merge timing into meta
+            const callbackMeta = {
+              ...activeItem.meta,
+              startTime: activeItem.startTime,
+              endTime: activeItem.endTime
+            };
+            this.onPlaybackStatusChange(callbackMeta, activeItem.text);
           }
         }
       }
@@ -570,6 +576,7 @@ class ChatGPTTTSReader {
     // Icon Manager
     this.iconManager = new SpeakerIconManager(this);
     this.voiceManager = new VoiceManager(); // For settings management
+    this.captionManager = new CaptionManager();
 
     // Bind the progress callback
     this.openAIClient.onPlaybackStatusChange = (meta, text) => {
@@ -581,7 +588,8 @@ class ChatGPTTTSReader {
 
       // Broadcast caption to overlay
       if (text) {
-        this.broadcastCaption(text);
+        const duration = (meta.endTime - meta.startTime) * 1000; // ms
+        this.captionManager.broadcastCaption(text, duration);
       }
     };
 
@@ -1239,7 +1247,11 @@ class ChatGPTTTSReader {
             });
 
             try {
-              this.broadcastCaption(item.text);
+              // Estimate duration for system TTS (approx 100ms per char / rate)
+              // This is rough but better than nothing for pacing
+              const estimatedDuration = (item.text.length * 80) / (this.rate || 1.0);
+              this.captionManager.broadcastCaption(item.text, estimatedDuration);
+
               await this.speakSystem(item.text);
               if (!this.isPlaying) {
                 this.isPlayingAudio = false;
@@ -1351,7 +1363,7 @@ class ChatGPTTTSReader {
     if (this.iconManager) this.iconManager.reset();
 
     if (notify) this.notifyStopped();
-    this.broadcastClear();
+    this.captionManager.broadcastClear();
   }
 
   /**
@@ -1438,18 +1450,7 @@ class ChatGPTTTSReader {
     };
   }
 
-  broadcastCaption(text) {
-    this.sendMessage({
-      action: 'captionUpdate',
-      text: text
-    });
-  }
 
-  broadcastClear() {
-    this.sendMessage({
-      action: 'captionClear'
-    });
-  }
 }
 
 const ttsReader = new ChatGPTTTSReader();

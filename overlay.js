@@ -17,14 +17,212 @@ let typingInterval = null;
 // Listen for messages from the background script
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'captionUpdate') {
-        updateCaption(request.text);
+        updateCaption(request.text, request.duration);
     } else if (request.action === 'captionClear') {
         clearCaption();
     }
 });
 
-function updateCaption(text) {
-    if (!text) return;
+/**
+ * CaptionEngine: Handles high-precision text rendering synced to audio.
+ * Uses requestAnimationFrame for frame-perfect timing and drift elimination.
+ */
+class CaptionEngine {
+    constructor(displayFn, onComplete, checkOverflow) {
+        this.displayFn = displayFn; // Callback to render text
+        this.onComplete = onComplete; // Callback when finished
+        this.checkOverflow = checkOverflow; // Callback to check if text is too large
+        this.rafId = null;
+        this.startTime = 0;
+        this.wordSequence = []; // { text, endTime }
+        this.duration = 0;
+        this.isRunning = false;
+        this.startIndex = 0; // Index of the first word on the current "page"
+        this.lastText = null; // Track last rendered text to optimize DOM updates
+    }
+
+    start(text, duration) {
+        this.stop(); // Clear previous
+
+        if (!text) return;
+
+        // 1. Analyze text and calculate relative timings
+        this.wordSequence = this.analyzeText(text, duration);
+        this.duration = duration;
+
+        // 2. Initial state
+        this.startIndex = 0;
+        this.lastText = null;
+        this.displayFn("");
+        this.startTime = performance.now();
+        this.isRunning = true;
+
+        // 3. Start Loop
+        this.tick();
+    }
+
+    stop() {
+        this.isRunning = false;
+        if (this.rafId) {
+            cancelAnimationFrame(this.rafId);
+            this.rafId = null;
+        }
+    }
+
+    tick() {
+        if (!this.isRunning) return;
+
+        const now = performance.now();
+        const elapsed = now - this.startTime;
+
+        // Construct the text to be displayed
+        let currentText = "";
+        let currentWordIndex = -1;
+
+        // Collect words that should be visible AND are within current page (>= startIndex)
+        for (let i = this.startIndex; i < this.wordSequence.length; i++) {
+            if (this.wordSequence[i].startTime <= elapsed) {
+                currentText += (currentText ? " " : "") + this.wordSequence[i].word;
+                currentWordIndex = i;
+            } else {
+                break; // Future words
+            }
+        }
+
+        // Only update DOM if text has changed
+        if (currentText !== this.lastText) {
+            this.displayFn(currentText);
+            this.lastText = currentText;
+
+            // Check for overflow AFTER rendering
+            if (this.checkOverflow && this.checkOverflow()) {
+                // If we overflowed with the latest word(s)
+                if (currentWordIndex >= this.startIndex) {
+                    // The latest word caused overflow. Make it the start of the new page.
+                    // But if the word ITSELF is too big, this might loop. Assuming it fits alone.
+                    // If we are already at just 1 word (startIndex == currentWordIndex), we can't do anything but clip.
+                    // So only split if we have multiple words or we just added one.
+
+                    // Strategy: clearer to just set start index to the LAST added word (currentWordIndex).
+                    // This means the previous page ends at currentWordIndex - 1.
+                    // The new page starts at currentWordIndex.
+
+                    // Optimization: If currentWordIndex == startIndex, it means a SINGLE word is too big. 
+                    // We can't split it. Ignore overflow to avoid infinite loop or flickering.
+                    if (currentWordIndex > this.startIndex) {
+                        this.startIndex = currentWordIndex;
+                        // Recalculate text for this frame immediately
+                        this.lastText = this.wordSequence[this.startIndex].word;
+                        this.displayFn(this.lastText);
+                    }
+                }
+            }
+        }
+
+        if (elapsed < this.duration + 1000) { // Keep running a bit longer (1s) to let it linguering briefly
+            this.rafId = requestAnimationFrame(() => this.tick());
+        } else {
+            this.isRunning = false;
+            if (this.onComplete) this.onComplete();
+        }
+    }
+
+    analyzeText(text, totalDuration) {
+        const words = text.split(/\s+/);
+
+        // Safe duration buffer
+        const safeDuration = Math.max(0, totalDuration - Math.min(300, totalDuration * 0.1));
+
+        // 1. Calculate weights
+        const wordAnalysis = words.map(word => {
+            let weight = 2; // Base cost
+            const syllables = (word.match(/[aeiouy]+/gi) || []).length || 1;
+            weight += syllables * 3;
+            if (word.match(/,$/)) weight += 5;
+            if (word.match(/[.!?]$/)) weight += 10;
+            if (word.match(/[:;]$/)) weight += 7;
+            return { word, weight };
+        });
+
+        const totalWeight = wordAnalysis.reduce((sum, item) => sum + item.weight, 0);
+
+        // 2. Convert to linear timeline
+        let accumulatedTime = 0;
+        const sequence = [];
+
+        wordAnalysis.forEach(item => {
+            // Start time for this word is the previous accumulation
+            // But we want to "animate" it appearing.
+            // If T=0, word 1 appears.
+            // If T=Duration1, word 2 appears.
+
+            sequence.push({
+                word: item.word,
+                startTime: accumulatedTime // It appears exactly when previous one finished
+            });
+
+            const segmentDuration = (item.weight / totalWeight) * safeDuration;
+            accumulatedTime += segmentDuration;
+        });
+
+        return sequence;
+    }
+}
+
+// Check if the current active buffer is overflowing the container logic
+function checkOverflow() {
+    if (!activeBuffer) return false;
+    // Get the visual height of the text content
+    const contentHeight = activeBuffer.getBoundingClientRect().height;
+    // Get the available window height minus some padding (e.g., 80px total vertical padding from CSS)
+    const maxSafeHeight = window.innerHeight - 80;
+
+    return contentHeight > maxSafeHeight;
+}
+
+// Hook up clearCaption to onComplete
+const engine = new CaptionEngine(
+    (text) => {
+        // Direct update for smooth typing (no cross-fade on every character/word)
+        if (activeBuffer) activeBuffer.textContent = text;
+    },
+    () => {
+        // Auto-clear when done
+        clearCaption();
+    },
+    checkOverflow
+);
+
+
+function updateCaption(text, duration) {
+    // If legacy call without duration, show immediately
+    if (!duration || duration < 1000) {
+        engine.stop();
+        displayText(text);
+        return;
+    }
+
+    displayText(""); // Initialize buffers state
+    engine.start(text, duration);
+}
+
+function clearCaption() {
+    engine.stop();
+    if (activeBuffer.textContent) {
+        activeBuffer.classList.remove('active');
+        activeBuffer.classList.add('exit');
+    }
+    setTimeout(() => {
+        activeBuffer.textContent = "";
+        inactiveBuffer.textContent = "";
+    }, 500);
+}
+
+
+
+// Renamed original updateCaption to displayText for internal use
+function displayText(text) {
+    if (text === null || text === undefined) return;
 
     // Swap buffers
     const exitBuffer = activeBuffer;
@@ -51,17 +249,7 @@ function updateCaption(text) {
     inactiveBuffer = exitBuffer;
 }
 
-function clearCaption() {
-    if (activeBuffer.textContent) {
-        activeBuffer.classList.remove('active');
-        activeBuffer.classList.add('exit');
-    }
-    // Don't fully clear text immediately so it fades out nicely
-    setTimeout(() => {
-        activeBuffer.textContent = "";
-        inactiveBuffer.textContent = "";
-    }, 500);
-}
+
 
 // Global controls
 window.addEventListener('keydown', (e) => {
@@ -95,7 +283,7 @@ const testCaption = () => {
     let i = 0;
     const playNext = () => {
         if (i < phrases.length) {
-            updateCaption(phrases[i]);
+            displayText(phrases[i]);
             i++;
             testTimeout = setTimeout(playNext, 1200 + Math.random() * 500); // Random natural pause
         }
