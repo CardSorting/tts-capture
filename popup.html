@@ -39,7 +39,15 @@
 
       <div class="control-group">
         <label for="voiceSelect">Voice:</label>
-        <select id="voiceSelect" class="form-control"></select>
+        <div style="display: flex; gap: 5px;">
+          <select id="voiceSelect" class="form-control" style="flex-grow: 1;"></select>
+          <button id="hideVoiceBtn" class="btn btn-secondary" title="Hide this voice"
+            style="padding: 0 10px;">✕</button>
+        </div>
+        <div style="text-align: right; margin-top: 4px;">
+          <button id="restoreVoicesBtn" class="btn-link" style="font-size: 11px; display: none;">Restore Hidden
+            Voices</button>
+        </div>
       </div>
       <div class="control-group">
         <label for="rateInput">Speed: <span id="rateValue">1.0</span>x</label>

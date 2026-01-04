@@ -22,6 +22,7 @@ class VoiceManager {
         this.isInitialized = false;
         this.loading = true;
         this.onVoicesLoaded = null; // Callback for when voices are ready
+        this.hiddenVoices = new Set();
     }
 
     initialize() {
@@ -91,17 +92,15 @@ class VoiceManager {
         // to prefer native synthesis if available (simplified assumption)
         // Actually, maybe we want to prefer extension voices? 
         // Let's just add unique ones.
-        // Merge: Filter out extension voices that are already in synthesis (by name)
-        // to prefer native synthesis if available (simplified assumption)
-        const synthNames = new Set(synthVoices.map(v => v.name));
-        // DEBUG: Force add all extension voices for now to see them, or verify deduping
+        // Merge: Filter out synthesis voices that are already in extension voices (by name)
+        // to prefer extension voices (chrome.tts) which are generally more reliable or same set
         console.log("Synth Voices:", synthVoices.length, synthVoices.map(v => v.name));
         console.log("Ext Voices:", extVoices.length, extVoices.map(v => v.voiceName));
 
-        const uniqueExtVoices = mappedExtVoices.filter(v => !synthNames.has(v.name));
-        console.log("Unique Ext Voices:", uniqueExtVoices.length);
+        const extNames = new Set(mappedExtVoices.map(v => v.name));
+        const uniqueSynthVoices = synthVoices.filter(v => !extNames.has(v.name));
 
-        const allVoices = [...synthVoices, ...uniqueExtVoices];
+        const allVoices = [...mappedExtVoices, ...uniqueSynthVoices];
 
         if (allVoices.length > 0) {
             this.systemVoices = allVoices.sort((a, b) => {
@@ -252,6 +251,8 @@ class VoiceManager {
                 this.voiceSelect.appendChild(option);
             } else {
                 this.systemVoices.forEach(voice => {
+                    if (this.hiddenVoices.has(voice.name)) return;
+
                     const option = document.createElement('option');
                     let label = `${voice.name} (${voice.lang})`;
                     if (voice.name.toLowerCase().match(/(google|premium|natural|enhanced)/)) {
@@ -286,8 +287,12 @@ class VoiceManager {
 
     async loadSettings() {
         return new Promise((resolve) => {
-            chrome.storage.local.get(['ttsSettings'], (result) => {
-                resolve(result.ttsSettings || {});
+            chrome.storage.local.get(['ttsSettings', 'hiddenVoices'], (result) => {
+                const settings = result.ttsSettings || {};
+                if (result.hiddenVoices) {
+                    this.hiddenVoices = new Set(result.hiddenVoices);
+                }
+                resolve(settings);
             });
         });
     }
@@ -296,7 +301,24 @@ class VoiceManager {
         // Prevent saving "Loading..." state
         if (this.loading && settings.source === 'system') return;
 
-        await chrome.storage.local.set({ ttsSettings: settings });
+        await chrome.storage.local.set({
+            ttsSettings: settings,
+            hiddenVoices: Array.from(this.hiddenVoices) // Persist hidden voices
+        });
+    }
+
+    hideVoice(voiceName) {
+        this.hiddenVoices.add(voiceName);
+        this.render();
+        // Trigger save? We might need to pass settings or just update the hiddenVoices part separately
+        // For simplicity, lets just save the hidden voices to storage directly here to avoid needing the full settings object
+        chrome.storage.local.set({ hiddenVoices: Array.from(this.hiddenVoices) });
+    }
+
+    restoreHidden() {
+        this.hiddenVoices.clear();
+        this.render();
+        chrome.storage.local.set({ hiddenVoices: [] });
     }
 }
 

@@ -20,6 +20,8 @@ const stopBtn = document.getElementById('stopBtn');
 const downloadBtn = document.getElementById('downloadBtn');
 const overlayBtn = document.getElementById('overlayBtn');
 const findBtn = document.getElementById('findBtn');
+const hideVoiceBtn = document.getElementById('hideVoiceBtn');
+const restoreVoicesBtn = document.getElementById('restoreVoicesBtn');
 const statusDiv = document.getElementById('status');
 const messageCountDiv = document.getElementById('messageCount');
 const messagesListDiv = document.getElementById('messagesList');
@@ -99,6 +101,22 @@ function setupEventListeners() {
     saveSettings();
     updateLiveSettings();
   });
+
+  hideVoiceBtn.addEventListener('click', () => {
+    const voice = voiceSelect.value;
+    if (voice && ttsSource.value === 'system') {
+      voiceManager.hideVoice(voice);
+      saveSettings(); // Ensure settings are saved (e.g. selection changes)
+      updateHideButtonState(); // Update UI
+    }
+  });
+
+  restoreVoicesBtn.addEventListener('click', () => {
+    if (confirm("Restore all hidden voices?")) {
+      voiceManager.restoreHidden();
+      updateHideButtonState();
+    }
+  });
 }
 
 function toggleApiKeyInput() {
@@ -162,8 +180,29 @@ async function loadSettings() {
     voiceManager.setPreferredVoice(settings.voiceName);
   }
 
+  if (settings.voiceName) {
+    voiceManager.setPreferredVoice(settings.voiceName);
+  }
+
   voiceManager.render(); // Re-populate based on loaded source using manager
   updateInterfaceForSource(); // Apply initial UI state
+  updateHideButtonState();
+}
+
+function updateHideButtonState() {
+  // Only show hide button for system voices
+  if (ttsSource.value === 'system') {
+    hideVoiceBtn.style.display = 'inline-block';
+    if (voiceManager.hiddenVoices.size > 0) {
+      restoreVoicesBtn.style.display = 'inline-block';
+      restoreVoicesBtn.textContent = `Restore ${voiceManager.hiddenVoices.size} Hidden Voices`;
+    } else {
+      restoreVoicesBtn.style.display = 'none';
+    }
+  } else {
+    hideVoiceBtn.style.display = 'none';
+    restoreVoicesBtn.style.display = 'none';
+  }
 }
 
 // Update UI based on source selection
@@ -225,6 +264,7 @@ function updateInterfaceForSource() {
       statusDiv.style.color = "";
     }
   }
+  updateHideButtonState();
 }
 
 // Update settings during playback
