@@ -34,6 +34,19 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             .catch(error => sendResponse({ success: false, error: error.message }));
         return true;
     }
+    if (request.action === 'getTtsVoices') {
+        handleGetTtsVoices().then(sendResponse);
+        return true;
+    }
+    if (request.action === 'speakSystemTts') {
+        handleSpeakSystemTts(request).then(sendResponse);
+        return true;
+    }
+    if (request.action === 'stopSystemTts') {
+        chrome.tts.stop();
+        sendResponse({ success: true });
+        return false;
+    }
     if (request.action === 'captionUpdate' || request.action === 'captionClear') {
         // Relay to all other parts of the extension (like the overlay page)
         chrome.runtime.sendMessage(request).catch(() => { });
@@ -194,4 +207,29 @@ async function handleFetchElevenLabsVoices(request) {
         console.error("ElevenLabs voices fetch error:", error);
         throw error;
     }
+}
+
+async function handleGetTtsVoices() {
+    try {
+        const voices = await new Promise(resolve => chrome.tts.getVoices(resolve));
+        return { success: true, voices };
+    } catch (error) {
+        return { success: false, error: error.message };
+    }
+}
+
+async function handleSpeakSystemTts(request) {
+    const { text, voiceName, rate } = request;
+    return new Promise((resolve) => {
+        const options = {
+            voiceName: voiceName,
+            rate: Number(rate) || 1.0,
+            onEvent: (event) => {
+                if (event.type === 'end' || event.type === 'interrupted' || event.type === 'cancelled' || event.type === 'error') {
+                    resolve({ success: true, event: event.type });
+                }
+            }
+        };
+        chrome.tts.speak(text, options);
+    });
 }

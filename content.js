@@ -1306,7 +1306,33 @@ class ChatGPTTTSReader {
 
   // Helper for system TTS validation wrapper to match async interface
   // Helper for system TTS validation wrapper to match async interface
-  speakSystem(text) {
+  async speakSystem(text) {
+    // Check if voice is an extension voice
+    let isExtension = false;
+    if (this.voiceManager && this.voiceManager.systemVoices) {
+      const voiceObj = this.voiceManager.systemVoices.find(v => v.name === this.voiceName);
+      if (voiceObj && voiceObj.isExtensionVoice) {
+        isExtension = true;
+      }
+    }
+
+    if (isExtension) {
+      return new Promise((resolve) => {
+        // Send message to background
+        chrome.runtime.sendMessage({
+          action: 'speakSystemTts',
+          text: text,
+          voiceName: this.voiceName,
+          rate: this.rate
+        }, (response) => {
+          if (!response || !response.success) {
+            Logger.warn("Extension TTS failed or timed out", response?.error);
+          }
+          resolve();
+        });
+      });
+    }
+
     return new Promise(resolve => {
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.rate = this.rate;
@@ -1380,6 +1406,10 @@ class ChatGPTTTSReader {
     }
     try {
       this.synthesis.cancel();
+    } catch (e) { }
+    // Stop background TTS if any
+    try {
+      chrome.runtime.sendMessage({ action: 'stopSystemTts' }).catch(() => { });
     } catch (e) { }
     this.textQueue.clear();
     this.audioBufferQueue = []; // Clear buffer

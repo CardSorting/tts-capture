@@ -5,7 +5,8 @@
   "description": "Reads all 'ChatGPT said:' responses aloud using native TTS",
   "permissions": [
     "activeTab",
-    "storage"
+    "storage",
+    "tts"
   ],
   "host_permissions": [
     "https://chatgpt.com/*",

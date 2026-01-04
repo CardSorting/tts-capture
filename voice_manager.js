@@ -67,16 +67,48 @@ class VoiceManager {
         this.isInitialized = true;
     }
 
-    updateSystemVoices() {
-        if (!window.speechSynthesis) return;
+    async updateSystemVoices() {
+        let synthVoices = [];
+        if (window.speechSynthesis) {
+            synthVoices = window.speechSynthesis.getVoices();
+        }
 
-        const voices = window.speechSynthesis.getVoices();
-        if (voices.length > 0) {
-            this.systemVoices = voices.sort((a, b) => {
+        let extVoices = [];
+        try {
+            extVoices = await this.getExtensionVoices();
+        } catch (e) {
+            console.warn("Failed to get extension voices", e);
+        }
+
+        // Map extension voices to compatible format
+        const mappedExtVoices = extVoices.map(v => ({
+            name: v.voiceName,
+            lang: v.lang,
+            isExtensionVoice: true
+        }));
+
+        // Merge: Filter out extension voices that are already in synthesis (by name)
+        // to prefer native synthesis if available (simplified assumption)
+        // Actually, maybe we want to prefer extension voices? 
+        // Let's just add unique ones.
+        // Merge: Filter out extension voices that are already in synthesis (by name)
+        // to prefer native synthesis if available (simplified assumption)
+        const synthNames = new Set(synthVoices.map(v => v.name));
+        // DEBUG: Force add all extension voices for now to see them, or verify deduping
+        console.log("Synth Voices:", synthVoices.length, synthVoices.map(v => v.name));
+        console.log("Ext Voices:", extVoices.length, extVoices.map(v => v.voiceName));
+
+        const uniqueExtVoices = mappedExtVoices.filter(v => !synthNames.has(v.name));
+        console.log("Unique Ext Voices:", uniqueExtVoices.length);
+
+        const allVoices = [...synthVoices, ...uniqueExtVoices];
+
+        if (allVoices.length > 0) {
+            this.systemVoices = allVoices.sort((a, b) => {
                 const getScore = (voice) => {
                     let score = 0;
                     const name = voice.name.toLowerCase();
-                    if (voice.lang.startsWith('en')) score += 5;
+                    if (voice.lang && voice.lang.startsWith('en')) score += 5;
                     if (name.includes('natural')) score += 4;
                     if (name.includes('premium')) score += 3;
                     if (name.includes('google')) score += 2;
@@ -85,7 +117,30 @@ class VoiceManager {
                 };
                 return getScore(b) - getScore(a);
             });
+            console.log("Total System Voices:", this.systemVoices.length);
         }
+    }
+
+    async getExtensionVoices() {
+        // Check if we are in environment with chrome.tts (e.g. popup)
+        if (typeof chrome !== 'undefined' && chrome.tts && chrome.tts.getVoices) {
+            console.log("Fetching voices from chrome.tts directly");
+            return new Promise(resolve => chrome.tts.getVoices(resolve));
+        }
+        // Else ask background
+        console.log("Fetching voices from background via message");
+        return new Promise(resolve => {
+            chrome.runtime.sendMessage({ action: 'getTtsVoices' }, (response) => {
+                if (response && response.success) {
+                    console.log("Received voices from background:", response.voices.length);
+                    resolve(response.voices);
+                }
+                else {
+                    console.warn("Failed to get voices from background", response);
+                    resolve([]);
+                }
+            });
+        });
     }
 
     async loadElevenLabsVoices(apiKey) {
