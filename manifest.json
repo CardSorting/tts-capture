@@ -10,7 +10,8 @@
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://api.openai.com/*",
-    "https://translate.google.com/*"
+    "https://translate.google.com/*",
+    "https://api.elevenlabs.io/*"
   ],
   "background": {
     "service_worker": "background.js"

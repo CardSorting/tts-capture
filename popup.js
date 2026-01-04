@@ -28,8 +28,10 @@ const rateInput = document.getElementById('rateInput');
 const rateValue = document.getElementById('rateValue');
 const ttsSource = document.getElementById('ttsSource');
 const apiKeyInput = document.getElementById('apiKey');
+const elevenLabsApiKeyInput = document.getElementById('elevenLabsApiKey');
 
 const apiKeyContainer = document.getElementById('apiKeyContainer');
+const elevenLabsApiKeyContainer = document.getElementById('elevenLabsApiKeyContainer');
 const autoPlayCheckbox = document.getElementById('autoPlayCheckbox');
 
 // VoiceManager is now loaded from voice_manager.js
@@ -85,6 +87,13 @@ function setupEventListeners() {
     updateLiveSettings();
   });
 
+  elevenLabsApiKeyInput.addEventListener('input', () => {
+    saveSettings();
+    // maybe trigger voice reload if key changes?
+    voiceManager.loadElevenLabsVoices(elevenLabsApiKeyInput.value);
+    updateLiveSettings();
+  });
+
 
   autoPlayCheckbox.addEventListener('change', () => {
     saveSettings();
@@ -93,10 +102,14 @@ function setupEventListeners() {
 }
 
 function toggleApiKeyInput() {
-  if (ttsSource.value === 'openai') {
+  const mode = ttsSource.value;
+  apiKeyContainer.style.display = 'none';
+  elevenLabsApiKeyContainer.style.display = 'none';
+
+  if (mode === 'openai') {
     apiKeyContainer.style.display = 'block';
-  } else {
-    apiKeyContainer.style.display = 'none';
+  } else if (mode === 'elevenlabs') {
+    elevenLabsApiKeyContainer.style.display = 'block';
   }
 }
 
@@ -110,8 +123,8 @@ function saveSettings() {
     voiceName: voiceSelect.value,
     rate: parseFloat(rateInput.value),
     source: ttsSource.value,
-    source: ttsSource.value,
     apiKey: apiKeyInput.value,
+    elevenLabsApiKey: elevenLabsApiKeyInput.value,
     lang: voiceSelect.selectedOptions[0]?.dataset.lang,
     autoPlay: autoPlayCheckbox.checked
   };
@@ -132,6 +145,8 @@ async function loadSettings() {
 
   if (settings.source) ttsSource.value = settings.source;
   if (settings.apiKey) apiKeyInput.value = settings.apiKey;
+  if (settings.elevenLabsApiKey) elevenLabsApiKeyInput.value = settings.elevenLabsApiKey;
+
   if (settings.rate) {
     rateInput.value = settings.rate;
     rateValue.textContent = settings.rate;
@@ -173,6 +188,28 @@ function updateInterfaceForSource() {
       statusDiv.style.color = "#10a37f"; // ChatGPT green-ish
     }
 
+  } else if (mode === 'elevenlabs') {
+    // ElevenLabs Mode - Allow Playback for now? Or just download? 
+    // OpenAI was download only due to cost/latency? Or just implementation?
+    // Assuming ElevenLabs is similar latency/cost, maybe stick to download only?
+    // Wait, let's allow playback if the user wants to burn credits. 
+    // Actually, standard TTS often allows playback. OpenAI mode was likely restricted due to streaming complexity?
+    // Let's allow Playback for ElevenLabs if possible, but safely fallback to download only if implementation is complex.
+    // Implementation plan says "Verify audio plays", so we want playback.
+
+    // RESTORE CONTROLS
+    playbackControls.forEach(btn => {
+      btn.style.display = 'inline-block';
+    });
+
+    downloadBtn.classList.remove('btn-primary');
+    downloadBtn.classList.add('btn-secondary');
+
+    if (statusDiv.textContent === "OpenAI Mode: Download Only") {
+      statusDiv.textContent = "Ready";
+      statusDiv.style.color = "";
+    }
+
   } else {
     // Restore System Mode
     playbackControls.forEach(btn => {
@@ -202,6 +239,7 @@ async function updateLiveSettings() {
           rate: parseFloat(rateInput.value),
           source: ttsSource.value,
           apiKey: apiKeyInput.value,
+          elevenLabsApiKey: elevenLabsApiKeyInput.value,
           lang: voiceSelect.selectedOptions[0]?.dataset.lang,
           autoPlay: autoPlayCheckbox.checked
         }
@@ -230,6 +268,7 @@ async function handleStart() {
         rate: parseFloat(rateInput.value),
         source: ttsSource.value,
         apiKey: apiKeyInput.value,
+        elevenLabsApiKey: elevenLabsApiKeyInput.value,
         lang: voiceSelect.selectedOptions[0]?.dataset.lang
       }
     });
@@ -311,6 +350,7 @@ async function handleDownloadZip() {
         rate: parseFloat(rateInput.value),
         source: ttsSource.value,
         apiKey: apiKeyInput.value,
+        elevenLabsApiKey: elevenLabsApiKeyInput.value,
         lang: voiceSelect.selectedOptions[0]?.dataset.lang || 'en-US',
         autoPlay: autoPlayCheckbox.checked
       }

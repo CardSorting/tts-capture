@@ -17,6 +17,7 @@ class VoiceManager {
             { name: 'nova', lang: 'en-US', gender: 'female' },
             { name: 'shimmer', lang: 'en-US', gender: 'female' }
         ];
+        this.elevenLabsVoices = [];
         this.preferredVoice = null;
         this.isInitialized = false;
         this.loading = true;
@@ -87,6 +88,38 @@ class VoiceManager {
         }
     }
 
+    async loadElevenLabsVoices(apiKey) {
+        if (!apiKey) {
+            this.elevenLabsVoices = [];
+            this.render();
+            return;
+        }
+
+        try {
+            const response = await new Promise((resolve, reject) => {
+                chrome.runtime.sendMessage({ action: 'fetchElevenLabsVoices', apiKey }, (response) => {
+                    if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+                    if (response && response.success) resolve(response);
+                    else reject(new Error(response?.error || "Failed to fetch voices"));
+                });
+            });
+
+            if (response.voices) {
+                this.elevenLabsVoices = response.voices.map(v => ({
+                    name: v.name,
+                    id: v.voice_id,
+                    lang: 'en-US' // Defaulting to en-US for now as ElevenLabs voices are often multilingual or English
+                }));
+                this.render();
+            }
+        } catch (e) {
+            console.error("Error loading ElevenLabs voices:", e);
+            // Maybe show error in UI?
+            this.elevenLabsVoices = [{ name: "Error loading voices: " + e.message, id: "error", disabled: true }];
+            this.render();
+        }
+    }
+
     getLangForVoice(voiceName) {
         if (!this.systemVoices.length) return null;
         const voice = this.systemVoices.find(v => v.name === voiceName);
@@ -123,6 +156,20 @@ class VoiceManager {
                 option.dataset.lang = voice.lang;
                 this.voiceSelect.appendChild(option);
             });
+        } else if (mode === 'elevenlabs') {
+            if (this.elevenLabsVoices.length === 0) {
+                const option = document.createElement('option');
+                option.textContent = "Enter API Key to load voices...";
+                this.voiceSelect.appendChild(option);
+            } else {
+                this.elevenLabsVoices.forEach(voice => {
+                    const option = document.createElement('option');
+                    option.textContent = voice.name;
+                    option.value = voice.id; // Use ID for ElevenLabs
+                    if (voice.disabled) option.disabled = true;
+                    this.voiceSelect.appendChild(option);
+                });
+            }
         } else {
             if (this.loading && this.systemVoices.length === 0) {
                 const option = document.createElement('option');

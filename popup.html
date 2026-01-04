@@ -23,12 +23,18 @@
         <select id="ttsSource">
           <option value="system">System Voices (Free)</option>
           <option value="openai">OpenAI Neural (Requires Key)</option>
+          <option value="elevenlabs">ElevenLabs (Requires Key)</option>
         </select>
       </div>
 
       <div class="control-group" id="apiKeyContainer" style="display: none;">
-        <label for="apiKey">OpenAI API Key:</label>
+        <label for="apiKey" id="apiKeyLabel">OpenAI API Key:</label>
         <input type="password" id="apiKey" placeholder="sk-..."></input>
+      </div>
+
+      <div class="control-group" id="elevenLabsApiKeyContainer" style="display: none;">
+        <label for="elevenLabsApiKey">ElevenLabs API Key:</label>
+        <input type="password" id="elevenLabsApiKey" placeholder="xi-..."></input>
       </div>
 
       <div class="control-group">

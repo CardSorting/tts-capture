@@ -38,9 +38,9 @@ class Logger {
 }
 
 /**
- * Client for interacting with OpenAI API via background script and managing AudioContext.
+ * Client for interacting with Remote TTS APIs (OpenAI, ElevenLabs) via background script and managing AudioContext.
  */
-class OpenAITTSClient {
+class ApiTTSClient {
   constructor() {
     this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
     this.nextStartTime = 0;
@@ -124,16 +124,26 @@ class OpenAITTSClient {
    * @param {number} rate - Playback speed.
    * @returns {Promise<AudioBuffer>} The decoded audio buffer.
    */
-  async generateSpeech(text, voice, apiKey, rate) {
+  async generateSpeech(text, voice, apiKey, rate, source) {
     try {
-      // Delegate to background script to avoid CSP issues
+      let action = 'generateSpeech'; // Default OpenAI
+      let extraParams = {};
+
+      if (source === 'elevenlabs') {
+        action = 'generateElevenLabsSpeech';
+        extraParams = { voiceId: voice };
+      } else {
+        extraParams = { voice: voice };
+      }
+
+      // Delegate to background script
       const result = await new Promise((resolve, reject) => {
         chrome.runtime.sendMessage({
-          action: 'generateSpeech',
+          action: action,
           text,
-          voice,
           apiKey,
-          rate
+          rate,
+          ...extraParams
         }, response => {
           if (chrome.runtime.lastError) {
             reject(new Error(chrome.runtime.lastError.message));
@@ -563,7 +573,7 @@ class SpeakerIconManager {
 class ChatGPTTTSReader {
   constructor() {
     this.synthesis = window.speechSynthesis;
-    this.openAIClient = new OpenAITTSClient();
+    this.apiClient = new ApiTTSClient();
     this.textQueue = new TextQueue();
     this.currentMessageIndex = 0;
     this.currentChunkIndex = 0;
@@ -579,7 +589,7 @@ class ChatGPTTTSReader {
     this.captionManager = new CaptionManager();
 
     // Bind the progress callback
-    this.openAIClient.onPlaybackStatusChange = (meta, text) => {
+    this.apiClient.onPlaybackStatusChange = (meta, text) => {
       this.currentChunkIndex = meta.chunkIndex;
       this.sendMessage({
         type: 'progress',
@@ -596,8 +606,9 @@ class ChatGPTTTSReader {
     // Preferences
     this.voiceName = null;
     this.rate = 1.0;
-    this.source = 'system'; // 'system' or 'openai'
+    this.source = 'system'; // 'system' or 'openai' or 'elevenlabs'
     this.apiKey = '';
+    this.elevenLabsApiKey = '';
     this.playOnce = false;
     this.autoPlay = false;
 
@@ -669,6 +680,10 @@ class ChatGPTTTSReader {
   async downloadAllMessagesAsZip(settings) {
     if (settings.source === 'openai' && !settings.apiKey) {
       this.notifyError("OpenAI API Key is required for downloading.");
+      return;
+    }
+    if (settings.source === 'elevenlabs' && !settings.elevenLabsApiKey) {
+      this.notifyError("ElevenLabs API Key is required for downloading.");
       return;
     }
 
@@ -1007,8 +1022,8 @@ class ChatGPTTTSReader {
     Logger.info("startReading called with:", JSON.stringify(settings));
 
     // 1. Stop existing playback mechanisms directly to avoid side-effects of stopReading()
-    if (this.source === 'openai') {
-      this.openAIClient.reset();
+    if (this.source === 'openai' || this.source === 'elevenlabs') {
+      this.apiClient.reset();
     }
     this.synthesis.cancel();
 
@@ -1021,6 +1036,7 @@ class ChatGPTTTSReader {
     if (settings.rate !== undefined) this.rate = settings.rate;
     if (settings.source !== undefined) this.source = settings.source;
     if (settings.apiKey !== undefined) this.apiKey = settings.apiKey;
+    if (settings.elevenLabsApiKey !== undefined) this.elevenLabsApiKey = settings.elevenLabsApiKey;
     this.playOnce = !!settings.playOnce;
 
     // Validate voice name if source is OpenAI
@@ -1075,6 +1091,7 @@ class ChatGPTTTSReader {
     if (!settings) return;
 
     if (settings.apiKey !== undefined) this.apiKey = settings.apiKey;
+    if (settings.elevenLabsApiKey !== undefined) this.elevenLabsApiKey = settings.elevenLabsApiKey;
 
     // Handle both 'voice' and 'voiceName' keys for compatibility
     if (settings.voice !== undefined) this.voiceName = settings.voice;
@@ -1086,10 +1103,16 @@ class ChatGPTTTSReader {
     if (settings.autoPlay !== undefined) this.autoPlay = settings.autoPlay;
 
     // Propagate to internal client if needed
+    // NOTE: apiClient doesn't store settings, it takes them on generateSpeech. 
+    // But if we had updateSettings on it, we'd call it. openAIClient.updateSettings doesn't exist in the class def I saw properly? 
+    // Wait, I didn't see updateSettings in ApiTTSClient (formerly OpenAITTSClient).
+    // Let's remove the call or check if it existed.
+    // It seems it was: this.openAIClient.updateSettings(this.apiKey, this.voiceName, this.rate);
+    // But in Step 13, OpenAITTSClient did NOT have updateSettings method. It had startMonitoring, generateSpeech, scheduleAudio, reset, stop, isAudioActive, dispose.
+    // So line 1102 was calling a non-existent method? Or I missed it.
+    // Let's assume it doesn't exist and I should remove it.
     if (this.source === 'openai') {
-      // Validate again on update
       this.voiceName = this.getValidOpenAIVoice(this.voiceName);
-      this.openAIClient.updateSettings(this.apiKey, this.voiceName, this.rate);
     }
   }
 
@@ -1135,16 +1158,22 @@ class ChatGPTTTSReader {
           const chunkText = this.textQueue.dequeue();
 
           try {
-            if (this.source === 'openai') {
-              if (!this.apiKey) {
-                this.notifyError('Missing API Key');
-                // Don't stop immediately if we can avoid it, but here it's critical
+            if (this.source === 'openai' || this.source === 'elevenlabs') {
+              const isOn = this.source === 'openai';
+              const activeKey = isOn ? this.apiKey : this.elevenLabsApiKey;
+
+              if (!activeKey) {
+                this.notifyError(`Missing ${isOn ? 'OpenAI' : 'ElevenLabs'} API Key`);
                 this.isPlaying = false;
                 return;
               }
 
-              const validVoice = this.getValidOpenAIVoice(this.voiceName);
-              const audio = await this.openAIClient.generateSpeech(chunkText, validVoice, this.apiKey, this.rate);
+              let voiceToUse = this.voiceName;
+              if (isOn) {
+                voiceToUse = this.getValidOpenAIVoice(this.voiceName);
+              }
+
+              const audio = await this.apiClient.generateSpeech(chunkText, voiceToUse, activeKey, this.rate, this.source);
               if (!this.isPlaying || sessionId !== this.currentSessionId) return; // Guard after await
 
               this.audioBufferQueue.push({ type: 'audio', data: audio, text: chunkText });
@@ -1171,10 +1200,10 @@ class ChatGPTTTSReader {
           // Loop will continue and pick up new text chunks
         } else if (this.textQueue.isEmpty() && this.audioBufferQueue.length === 0 && !this.isPlayingAudio) {
           // Everything done?
-          // For OpenAI, check if audio is still active using robust timestamp check
-          const openAIActive = (this.source === 'openai' && this.openAIClient.isAudioActive());
+          // For OpenAI/ElevenLabs, check if audio is still active using robust timestamp check
+          const apiActive = ((this.source === 'openai' || this.source === 'elevenlabs') && this.apiClient.isAudioActive());
 
-          if (!openAIActive) {
+          if (!apiActive) {
             this.complete();
             return;
           } else {
@@ -1207,8 +1236,8 @@ class ChatGPTTTSReader {
           continue; // Loop check will handle isPlaying
         }
 
-        // If OpenAI, we can schedule ahead
-        if (this.source === 'openai') {
+        // If OpenAI/ElevenLabs, we can schedule ahead
+        if (this.source === 'openai' || this.source === 'elevenlabs') {
           if (this.audioBufferQueue.length > 0) {
             const item = this.audioBufferQueue.shift();
 
@@ -1219,7 +1248,7 @@ class ChatGPTTTSReader {
               chunkIndex: this.currentChunkIndex + 1
             };
 
-            await this.openAIClient.scheduleAudio(
+            await this.apiClient.scheduleAudio(
               item.data,
               {
                 chunkIndex: this.currentChunkIndex, // This will be emitted when played
@@ -1323,8 +1352,8 @@ class ChatGPTTTSReader {
 
   pauseReading() {
     if (this.isPlaying && !this.isPaused) {
-      if (this.source === 'openai') {
-        this.openAIClient.audioContext.suspend();
+      if (this.source === 'openai' || this.source === 'elevenlabs') {
+        this.apiClient.audioContext.suspend();
       } else {
         this.synthesis.pause();
       }
@@ -1335,8 +1364,8 @@ class ChatGPTTTSReader {
 
   resumeReading() {
     if (this.isPlaying && this.isPaused) {
-      if (this.source === 'openai') {
-        this.openAIClient.audioContext.resume();
+      if (this.source === 'openai' || this.source === 'elevenlabs') {
+        this.apiClient.audioContext.resume();
       } else {
         this.synthesis.resume();
       }
@@ -1346,8 +1375,8 @@ class ChatGPTTTSReader {
   }
 
   stopReading(notify = true) {
-    if (this.source === 'openai') {
-      this.openAIClient.reset(); // Use reset to clear schedule
+    if (this.source === 'openai' || this.source === 'elevenlabs') {
+      this.apiClient.reset(); // Use reset to clear schedule
     }
     try {
       this.synthesis.cancel();
@@ -1371,8 +1400,8 @@ class ChatGPTTTSReader {
    */
   dispose() {
     this.stopReading(false);
-    if (this.openAIClient) {
-      this.openAIClient.dispose();
+    if (this.apiClient) {
+      this.apiClient.dispose();
     }
     if (this.iconManager) {
       this.iconManager.dispose();

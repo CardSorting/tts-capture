@@ -10,6 +10,7 @@ class DownloadManager {
         this.ttsReader = ttsReader; // Reference to main reader for utilities like splitting
         this.strategies = {
             'openai': new OpenAIDownloader(ttsReader),
+            'elevenlabs': new ElevenLabsDownloader(ttsReader),
             'system': new GoogleTTSDownloader() // "System" maps to Google TTS for download
         };
     }
@@ -21,7 +22,7 @@ class DownloadManager {
         // console.log("Download request:", settings);
 
         // Quick fix for the reported issue: If voice has "Google" in it, it's definitely not OpenAI.
-        let strategyName = settings.source === 'openai' ? 'openai' : 'system';
+        let strategyName = settings.source === 'openai' ? 'openai' : (settings.source === 'elevenlabs' ? 'elevenlabs' : 'system');
         if (settings.voiceName && settings.voiceName.includes('Google') && strategyName === 'openai') {
             console.warn("Mismatch detected: OpenAI source but Google voice. Switching to system strategy.");
             strategyName = 'system';
@@ -73,7 +74,6 @@ class OpenAIDownloader {
         // 1. Split
         const chunks = this.ttsReader.splitTextIntoChunks(text);
         const audioBlobs = [];
-
         // Helper validation
         const getValidVoice = (v) => {
             const valid = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'];
@@ -96,6 +96,48 @@ class OpenAIDownloader {
             const blob = await res.blob();
             audioBlobs.push(blob);
         }
+        return audioBlobs;
+    }
+}
+
+class ElevenLabsDownloader {
+    constructor(ttsReader) {
+        this.ttsReader = ttsReader;
+    }
+
+    async downloadMessage(text, settings) {
+        // 1. Split
+        // ElevenLabs has higher limits but chunking is good for consistency. 
+        // Using existing chunking logic.
+        const chunks = this.ttsReader.splitTextIntoChunks(text);
+        const audioBlobs = [];
+
+        const voiceId = settings.voiceName; // Voice ID is stored in voiceName for ElevenLabs
+        const apiKey = settings.elevenLabsApiKey;
+
+        if (!apiKey) throw new Error("ElevenLabs API Key required");
+        if (!voiceId) throw new Error("Voice ID required");
+
+        // 2. Fetch
+        for (let chunk of chunks) {
+            const response = await new Promise((resolve, reject) => {
+                chrome.runtime.sendMessage({
+                    action: 'generateElevenLabsSpeech',
+                    text: chunk,
+                    voiceId: voiceId,
+                    apiKey: apiKey
+                }, response => {
+                    if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+                    if (response && response.success) resolve(response);
+                    else reject(new Error(response?.error || 'ElevenLabs generation failed'));
+                });
+            });
+
+            const res = await fetch(response.audioData);
+            const blob = await res.blob();
+            audioBlobs.push(blob);
+        }
+
         return audioBlobs;
     }
 }

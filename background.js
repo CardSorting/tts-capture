@@ -22,6 +22,18 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             .catch(error => sendResponse({ success: false, error: error.message }));
         return true;
     }
+    if (request.action === 'generateElevenLabsSpeech') {
+        handleGenerateElevenLabsSpeech(request)
+            .then(sendResponse)
+            .catch(error => sendResponse({ success: false, error: error.message }));
+        return true;
+    }
+    if (request.action === 'fetchElevenLabsVoices') {
+        handleFetchElevenLabsVoices(request)
+            .then(sendResponse)
+            .catch(error => sendResponse({ success: false, error: error.message }));
+        return true;
+    }
     if (request.action === 'captionUpdate' || request.action === 'captionClear') {
         // Relay to all other parts of the extension (like the overlay page)
         chrome.runtime.sendMessage(request).catch(() => { });
@@ -125,4 +137,61 @@ async function handleOpenOverlay() {
     });
     overlayWindowId = win.id;
     return { success: true, message: 'New overlay created' };
+}
+async function handleGenerateElevenLabsSpeech(request) {
+    const { text, voiceId, apiKey } = request; // voiceId is the ElevenLabs voice ID
+
+    try {
+        const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+            method: 'POST',
+            headers: {
+                'xi-api-key': apiKey,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+                text: text,
+                model_id: "eleven_monolingual_v1", // Default model, can be parameterized later
+                voice_settings: {
+                    stability: 0.5,
+                    similarity_boost: 0.75
+                }
+            })
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            throw new Error(`ElevenLabs API Error (${response.status}): ${errorText}`);
+        }
+
+        const blob = await response.blob();
+        const base64Data = await blobToBase64(blob);
+
+        return { success: true, audioData: base64Data };
+
+    } catch (error) {
+        console.error('ElevenLabs TTS Generation failed:', error);
+        throw error;
+    }
+}
+
+async function handleFetchElevenLabsVoices(request) {
+    const { apiKey } = request;
+    try {
+        const response = await fetch('https://api.elevenlabs.io/v1/voices', {
+            method: 'GET',
+            headers: {
+                'xi-api-key': apiKey
+            }
+        });
+
+        if (!response.ok) {
+            throw new Error(`ElevenLabs Voices Error: ${response.status}`);
+        }
+
+        const data = await response.json();
+        return { success: true, voices: data.voices };
+    } catch (error) {
+        console.error("ElevenLabs voices fetch error:", error);
+        throw error;
+    }
 }
