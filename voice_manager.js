@@ -110,6 +110,19 @@ class VoiceManager {
                     id: v.voice_id,
                     lang: 'en-US' // Defaulting to en-US for now as ElevenLabs voices are often multilingual or English
                 }));
+
+                // User requested voice: Mimi (MmppTqCvERKxLVLjnfEY)
+                const mimiId = 'MmppTqCvERKxLVLjnfEY';
+                const hasMimi = this.elevenLabsVoices.find(v => v.id === mimiId);
+
+                if (!hasMimi) {
+                    this.elevenLabsVoices.unshift({
+                        name: "Mimi",
+                        id: mimiId,
+                        lang: "en-US"
+                    });
+                }
+
                 this.render();
             }
         } catch (e) {
