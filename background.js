@@ -219,12 +219,21 @@ async function handleGetTtsVoices() {
 }
 
 async function handleSpeakSystemTts(request) {
-    const { text, voiceName, rate, emitCaptions } = request;
+    const { text, voiceName, rate, emitCaptions, captionDuration } = request;
     return new Promise((resolve) => {
         const options = {
             voiceName: voiceName,
             rate: Number(rate) || 1.0,
             onEvent: (event) => {
+                if (emitCaptions && event.type === 'start') {
+                    chrome.runtime.sendMessage({
+                        action: 'captionUpdate',
+                        text,
+                        duration: captionDuration || ((text.length * 80) / (Number(rate) || 1.0)),
+                        sentAtMs: Date.now()
+                    }).catch(() => { });
+                }
+
                 if (emitCaptions && typeof event.charIndex === 'number' && (event.type === 'word' || event.type === 'sentence')) {
                     chrome.runtime.sendMessage({
                         action: 'captionUpdate',

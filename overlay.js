@@ -8,7 +8,7 @@
 const buffer1 = document.getElementById('caption-buffer-1');
 const buffer2 = document.getElementById('caption-buffer-2');
 const body = document.body;
-const CAPTION_TIMING_LEAD_MS = 120;
+const CAPTION_TIMING_OFFSET_MS = 0;
 
 let activeBuffer = buffer1;
 let inactiveBuffer = buffer2;
@@ -44,7 +44,7 @@ function queueCaptionUpdate(request, transitOffsetMs) {
     const entry = {
         request,
         startAtMs,
-        targetTimeMs: startAtMs - CAPTION_TIMING_LEAD_MS,
+        targetTimeMs: startAtMs + CAPTION_TIMING_OFFSET_MS,
         timeoutId: null,
         remainingMs: null
     };
@@ -117,7 +117,7 @@ class CaptionEngine {
 
         if (!text || !text.trim()) return;
 
-        const normalizedOffset = Math.min((Number(startOffsetMs) || 0) + CAPTION_TIMING_LEAD_MS, duration);
+        const normalizedOffset = Math.max(0, Math.min((Number(startOffsetMs) || 0) - CAPTION_TIMING_OFFSET_MS, duration));
 
         // 1. Analyze text and calculate relative timings
         this.wordSequence = this.analyzeText(text, duration);
@@ -172,14 +172,14 @@ class CaptionEngine {
         const now = performance.now();
         const elapsed = now - this.startTime;
 
-        // Construct the text to be displayed
-        let currentText = "";
+        // Construct the words to be displayed
+        const visibleWords = [];
         let currentWordIndex = -1;
 
         // Collect words that should be visible AND are within current page (>= startIndex)
         for (let i = this.startIndex; i < this.wordSequence.length; i++) {
             if (this.wordSequence[i].startTime <= elapsed) {
-                currentText += (currentText ? " " : "") + this.wordSequence[i].word;
+                visibleWords.push(this.wordSequence[i].word);
                 currentWordIndex = i;
             } else {
                 break; // Future words
@@ -187,8 +187,9 @@ class CaptionEngine {
         }
 
         // Only update DOM if text has changed
+        const currentText = visibleWords.join(" ");
         if (currentText !== this.lastText) {
-            this.displayFn(currentText);
+            this.displayFn(visibleWords, currentWordIndex - this.startIndex);
             this.lastText = currentText;
 
             // Check for overflow AFTER rendering
@@ -210,7 +211,7 @@ class CaptionEngine {
                         this.startIndex = currentWordIndex;
                         // Recalculate text for this frame immediately
                         this.lastText = this.wordSequence[this.startIndex].word;
-                        this.displayFn(this.lastText);
+                        this.displayFn([this.lastText], 0);
                     }
                 }
             }
@@ -288,9 +289,9 @@ function checkOverflow() {
 
 // Hook up clearCaption to onComplete
 const engine = new CaptionEngine(
-    (text) => {
-        // Direct update for smooth typing (no cross-fade on every character/word)
-        if (activeBuffer) activeBuffer.textContent = text;
+    (words, currentIndex) => {
+        // Direct update for smooth typing (no cross-fade on every word)
+        renderHighlightedCaption(activeBuffer, words, currentIndex);
     },
     () => {
         // Auto-clear when done
@@ -325,7 +326,33 @@ function displayImmediateCaption(text) {
         activeBuffer.classList.remove('exit');
         activeBuffer.classList.add('active');
     }
-    activeBuffer.textContent = text;
+    const words = splitCaptionWords(text);
+    renderHighlightedCaption(activeBuffer, words, words.length - 1);
+}
+
+function splitCaptionWords(text) {
+    return String(text || "").trim().split(/\s+/).filter(Boolean);
+}
+
+function renderHighlightedCaption(buffer, words, currentIndex) {
+    if (!buffer) return;
+
+    if (!words || words.length === 0) {
+        buffer.textContent = "";
+        return;
+    }
+
+    buffer.replaceChildren(...words.flatMap((word, index) => {
+        const span = document.createElement('span');
+        span.className = index === currentIndex ? 'caption-word current' : 'caption-word';
+        span.textContent = word;
+
+        if (index === words.length - 1) {
+            return [span];
+        }
+
+        return [span, document.createTextNode(' ')];
+    }));
 }
 
 function clearCaption() {

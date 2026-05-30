@@ -1294,9 +1294,12 @@ class ChatGPTTTSReader {
               // Estimate duration for system TTS (approx 100ms per char / rate)
               // This is rough but better than nothing for pacing
               const estimatedDuration = (item.text.length * 80) / (this.rate || 1.0);
-              this.captionManager.broadcastCaption(item.text, estimatedDuration);
 
               await this.speakSystem(item.text, {
+                estimatedDuration,
+                onStart: () => {
+                  this.captionManager.broadcastCaption(item.text, estimatedDuration);
+                },
                 onBoundary: (charIndex) => {
                   this.captionManager.broadcastImmediate(this.getCaptionTextAtBoundary(item.text, charIndex));
                 }
@@ -1350,7 +1353,8 @@ class ChatGPTTTSReader {
           text: text,
           voiceName: this.voiceName,
           rate: this.rate,
-          emitCaptions: true
+          emitCaptions: true,
+          captionDuration: options.estimatedDuration || ((text.length * 80) / (this.rate || 1.0))
         }, (response) => {
           if (!response || !response.success) {
             Logger.warn("Extension TTS failed or timed out", response?.error);
@@ -1378,6 +1382,12 @@ class ChatGPTTTSReader {
       utterance.onend = () => {
         clearTimeout(timeoutId);
         resolve();
+      };
+
+      utterance.onstart = () => {
+        if (options.onStart) {
+          options.onStart();
+        }
       };
 
       utterance.onerror = (e) => {
