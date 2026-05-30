@@ -8,8 +8,8 @@
  * @constant
  */
 const TTS_CONFIG = {
-  MAX_CHUNK_LENGTH: 2500,
-  MONITOR_INTERVAL_MS: 100,
+  MAX_CHUNK_LENGTH: 450,
+  MONITOR_INTERVAL_MS: 25,
   FETCH_RETRY_DELAY_MS: 200,
   BUFFER_SIZE: 3,
   AUDIO_OVERLAP_S: 0.1,
@@ -47,6 +47,7 @@ class ApiTTSClient {
     this.scheduledSources = [];
     this.metadataQueue = [];
     this.onPlaybackStatusChange = null;
+    this.onPlaybackScheduled = null;
     this.lastReportedIndex = -1;
 
     this.startMonitoring();
@@ -76,7 +77,8 @@ class ApiTTSClient {
             const callbackMeta = {
               ...activeItem.meta,
               startTime: activeItem.startTime,
-              endTime: activeItem.endTime
+              endTime: activeItem.endTime,
+              playbackOffsetMs: Math.max(0, (currentTime - activeItem.startTime) * 1000)
             };
             this.onPlaybackStatusChange(callbackMeta, activeItem.text);
           }
@@ -222,6 +224,16 @@ class ApiTTSClient {
     source.connect(this.audioContext.destination);
 
     source.start(startTime);
+
+    if (this.onPlaybackScheduled) {
+      this.onPlaybackScheduled({
+        ...metadata,
+        startTime,
+        endTime,
+        startAtMs: Date.now() + Math.max(0, startTime - currentTime) * 1000,
+        durationMs: audioBuffer.duration * 1000
+      }, metadata.text);
+    }
 
     // Update next start time
     this.nextStartTime = endTime;
@@ -596,10 +608,13 @@ class ChatGPTTTSReader {
         status: this.getStatus()
       });
 
-      // Broadcast caption to overlay
+    };
+
+    this.apiClient.onPlaybackScheduled = (meta, text) => {
       if (text) {
-        const duration = (meta.endTime - meta.startTime) * 1000; // ms
-        this.captionManager.broadcastCaption(text, duration);
+        this.captionManager.broadcastCaption(text, meta.durationMs, {
+          startAtMs: meta.startAtMs
+        });
       }
     };
 
@@ -786,11 +801,11 @@ class ChatGPTTTSReader {
     }).catch(() => { });
   }
 
-  // Split text into larger, natural chunks for TTS (groups sentences)
+  // Split text into caption-friendly, natural chunks for TTS.
   splitTextIntoChunks(text) {
     if (!text) return [];
 
-    // Goal: larger chunks (~2500 chars) for better flow and fewer API calls
+    // Short chunks keep heuristic word timing from drifting far away from the audio.
     const MAX_CHUNK_LENGTH = TTS_CONFIG.MAX_CHUNK_LENGTH;
 
     // 1. Normalize line endings
@@ -1281,7 +1296,11 @@ class ChatGPTTTSReader {
               const estimatedDuration = (item.text.length * 80) / (this.rate || 1.0);
               this.captionManager.broadcastCaption(item.text, estimatedDuration);
 
-              await this.speakSystem(item.text);
+              await this.speakSystem(item.text, {
+                onBoundary: (charIndex) => {
+                  this.captionManager.broadcastImmediate(this.getCaptionTextAtBoundary(item.text, charIndex));
+                }
+              });
               if (!this.isPlaying) {
                 this.isPlayingAudio = false;
                 return; // Guard
@@ -1305,8 +1324,15 @@ class ChatGPTTTSReader {
   }
 
   // Helper for system TTS validation wrapper to match async interface
-  // Helper for system TTS validation wrapper to match async interface
-  async speakSystem(text) {
+  getCaptionTextAtBoundary(text, charIndex) {
+    const safeIndex = Math.max(0, Math.min(Number(charIndex) || 0, text.length));
+    const nextBreak = text.slice(safeIndex).search(/\s/);
+    const endIndex = nextBreak === -1 ? text.length : safeIndex + nextBreak;
+
+    return text.slice(0, endIndex).trim() || text.trim();
+  }
+
+  async speakSystem(text, options = {}) {
     // Check if voice is an extension voice
     let isExtension = false;
     if (this.voiceManager && this.voiceManager.systemVoices) {
@@ -1323,7 +1349,8 @@ class ChatGPTTTSReader {
           action: 'speakSystemTts',
           text: text,
           voiceName: this.voiceName,
-          rate: this.rate
+          rate: this.rate,
+          emitCaptions: true
         }, (response) => {
           if (!response || !response.success) {
             Logger.warn("Extension TTS failed or timed out", response?.error);
@@ -1367,6 +1394,12 @@ class ChatGPTTTSReader {
         }
       };
 
+      utterance.onboundary = (event) => {
+        if (typeof event.charIndex === 'number' && options.onBoundary) {
+          options.onBoundary(event.charIndex);
+        }
+      };
+
       this.synthesis.speak(utterance);
     });
   }
@@ -1385,6 +1418,7 @@ class ChatGPTTTSReader {
       }
       this.isPaused = true;
       this.notifyPaused();
+      this.captionManager.broadcastPause();
     }
   }
 
@@ -1397,6 +1431,7 @@ class ChatGPTTTSReader {
       }
       this.isPaused = false;
       this.notifyResumed();
+      this.captionManager.broadcastResume();
     }
   }
 
@@ -1560,4 +1595,3 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 });
 
 window.chatGPTTTSReader = ttsReader;
-

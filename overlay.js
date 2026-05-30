@@ -8,20 +8,89 @@
 const buffer1 = document.getElementById('caption-buffer-1');
 const buffer2 = document.getElementById('caption-buffer-2');
 const body = document.body;
+const CAPTION_TIMING_LEAD_MS = 120;
 
 let activeBuffer = buffer1;
 let inactiveBuffer = buffer2;
+let pendingCaptionTimers = [];
 
 let typingInterval = null;
 
 // Listen for messages from the background script
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'captionUpdate') {
-        updateCaption(request.text, request.duration);
+        const transitOffsetMs = request.sentAtMs ? Date.now() - request.sentAtMs : 0;
+        queueCaptionUpdate(request, transitOffsetMs);
     } else if (request.action === 'captionClear') {
         clearCaption();
+    } else if (request.action === 'captionPause') {
+        const transitOffsetMs = request.sentAtMs ? Date.now() - request.sentAtMs : 0;
+        pausePendingCaptionTimers(transitOffsetMs);
+        engine.pause(transitOffsetMs);
+    } else if (request.action === 'captionResume') {
+        const transitOffsetMs = request.sentAtMs ? Date.now() - request.sentAtMs : 0;
+        resumePendingCaptionTimers(transitOffsetMs);
+        engine.resume(transitOffsetMs);
     }
 });
+
+function queueCaptionUpdate(request, transitOffsetMs) {
+    if (request.immediate || !request.startAtMs) {
+        updateCaption(request.text, request.duration, (request.startOffsetMs || 0) + transitOffsetMs, request.immediate);
+        return;
+    }
+
+    const startAtMs = Number(request.startAtMs);
+    const entry = {
+        request,
+        startAtMs,
+        targetTimeMs: startAtMs - CAPTION_TIMING_LEAD_MS,
+        timeoutId: null,
+        remainingMs: null
+    };
+
+    schedulePendingCaption(entry);
+}
+
+function schedulePendingCaption(entry) {
+    const delayMs = entry.targetTimeMs - Date.now();
+    let timeoutId = null;
+    if (delayMs > 0) {
+        timeoutId = setTimeout(() => {
+            pendingCaptionTimers = pendingCaptionTimers.filter(timer => timer !== entry);
+            updateCaption(entry.request.text, entry.request.duration, Date.now() - entry.startAtMs, false);
+        }, delayMs);
+        entry.timeoutId = timeoutId;
+        pendingCaptionTimers.push(entry);
+    } else {
+        updateCaption(entry.request.text, entry.request.duration, Date.now() - entry.startAtMs, false);
+    }
+}
+
+function clearPendingCaptionTimers() {
+    pendingCaptionTimers.forEach(entry => clearTimeout(entry.timeoutId));
+    pendingCaptionTimers = [];
+}
+
+function pausePendingCaptionTimers(transitOffsetMs = 0) {
+    pendingCaptionTimers.forEach(entry => {
+        clearTimeout(entry.timeoutId);
+        entry.timeoutId = null;
+        entry.remainingMs = Math.max(0, entry.targetTimeMs - Date.now() + Math.max(0, Number(transitOffsetMs) || 0));
+    });
+}
+
+function resumePendingCaptionTimers(transitOffsetMs = 0) {
+    const transit = Math.max(0, Number(transitOffsetMs) || 0);
+    const entries = [...pendingCaptionTimers];
+    pendingCaptionTimers = [];
+
+    entries.forEach(entry => {
+        entry.targetTimeMs = Date.now() + Math.max(0, (entry.remainingMs || 0) - transit);
+        entry.remainingMs = null;
+        schedulePendingCaption(entry);
+    });
+}
 
 /**
  * CaptionEngine: Handles high-precision text rendering synced to audio.
@@ -37,14 +106,18 @@ class CaptionEngine {
         this.wordSequence = []; // { text, endTime }
         this.duration = 0;
         this.isRunning = false;
+        this.isPaused = false;
+        this.pauseTime = 0;
         this.startIndex = 0; // Index of the first word on the current "page"
         this.lastText = null; // Track last rendered text to optimize DOM updates
     }
 
-    start(text, duration) {
+    start(text, duration, startOffsetMs = 0) {
         this.stop(); // Clear previous
 
-        if (!text) return;
+        if (!text || !text.trim()) return;
+
+        const normalizedOffset = Math.min((Number(startOffsetMs) || 0) + CAPTION_TIMING_LEAD_MS, duration);
 
         // 1. Analyze text and calculate relative timings
         this.wordSequence = this.analyzeText(text, duration);
@@ -54,8 +127,9 @@ class CaptionEngine {
         this.startIndex = 0;
         this.lastText = null;
         this.displayFn("");
-        this.startTime = performance.now();
+        this.startTime = performance.now() - normalizedOffset;
         this.isRunning = true;
+        this.isPaused = false;
 
         // 3. Start Loop
         this.tick();
@@ -63,10 +137,33 @@ class CaptionEngine {
 
     stop() {
         this.isRunning = false;
+        this.isPaused = false;
         if (this.rafId) {
             cancelAnimationFrame(this.rafId);
             this.rafId = null;
         }
+    }
+
+    pause(transitOffsetMs = 0) {
+        if (!this.isRunning || this.isPaused) return;
+
+        this.startTime += Math.max(0, Number(transitOffsetMs) || 0);
+        this.isPaused = true;
+        this.pauseTime = performance.now();
+        if (this.rafId) {
+            cancelAnimationFrame(this.rafId);
+            this.rafId = null;
+        }
+    }
+
+    resume(transitOffsetMs = 0) {
+        if (!this.isPaused) return;
+
+        const pauseDuration = performance.now() - this.pauseTime - Math.max(0, Number(transitOffsetMs) || 0);
+        this.startTime += Math.max(0, pauseDuration);
+        this.isPaused = false;
+        this.isRunning = true;
+        this.tick();
     }
 
     tick() {
@@ -128,29 +225,36 @@ class CaptionEngine {
     }
 
     analyzeText(text, totalDuration) {
-        const words = text.split(/\s+/);
+        const words = text.trim().split(/\s+/).filter(Boolean);
+        if (words.length === 0) return [];
+        if (words.length === 1) {
+            return [{ word: words[0], startTime: 0 }];
+        }
 
         // Safe duration buffer
         const safeDuration = Math.max(0, totalDuration - Math.min(300, totalDuration * 0.1));
 
         // 1. Calculate weights
-        const wordAnalysis = words.map(word => {
+        const wordAnalysis = words.map((word, index) => {
             let weight = 2; // Base cost
             const syllables = (word.match(/[aeiouy]+/gi) || []).length || 1;
             weight += syllables * 3;
-            if (word.match(/,$/)) weight += 5;
-            if (word.match(/[.!?]$/)) weight += 10;
-            if (word.match(/[:;]$/)) weight += 7;
+            if (index < words.length - 1) {
+                if (word.match(/,$/)) weight += 4;
+                if (word.match(/[.!?]$/)) weight += 7;
+                if (word.match(/[:;]$/)) weight += 5;
+            }
             return { word, weight };
         });
 
-        const totalWeight = wordAnalysis.reduce((sum, item) => sum + item.weight, 0);
+        const gapAnalysis = wordAnalysis.slice(0, -1);
+        const totalWeight = gapAnalysis.reduce((sum, item) => sum + item.weight, 0);
 
         // 2. Convert to linear timeline
         let accumulatedTime = 0;
         const sequence = [];
 
-        wordAnalysis.forEach(item => {
+        wordAnalysis.forEach((item, index) => {
             // Start time for this word is the previous accumulation
             // But we want to "animate" it appearing.
             // If T=0, word 1 appears.
@@ -161,8 +265,10 @@ class CaptionEngine {
                 startTime: accumulatedTime // It appears exactly when previous one finished
             });
 
-            const segmentDuration = (item.weight / totalWeight) * safeDuration;
-            accumulatedTime += segmentDuration;
+            if (index < words.length - 1) {
+                const segmentDuration = (item.weight / totalWeight) * safeDuration;
+                accumulatedTime += segmentDuration;
+            }
         });
 
         return sequence;
@@ -194,7 +300,12 @@ const engine = new CaptionEngine(
 );
 
 
-function updateCaption(text, duration) {
+function updateCaption(text, duration, startOffsetMs = 0, immediate = false) {
+    if (immediate) {
+        displayImmediateCaption(text);
+        return;
+    }
+
     // If legacy call without duration, show immediately
     if (!duration || duration < 1000) {
         engine.stop();
@@ -202,11 +313,23 @@ function updateCaption(text, duration) {
         return;
     }
 
-    displayText(""); // Initialize buffers state
-    engine.start(text, duration);
+    prepareTimedCaptionBuffer();
+    engine.start(text, duration, startOffsetMs);
+}
+
+function displayImmediateCaption(text) {
+    if (text === null || text === undefined) return;
+
+    engine.stop();
+    if (!activeBuffer.classList.contains('active')) {
+        activeBuffer.classList.remove('exit');
+        activeBuffer.classList.add('active');
+    }
+    activeBuffer.textContent = text;
 }
 
 function clearCaption() {
+    clearPendingCaptionTimers();
     engine.stop();
     if (activeBuffer.textContent) {
         activeBuffer.classList.remove('active');
@@ -216,6 +339,29 @@ function clearCaption() {
         activeBuffer.textContent = "";
         inactiveBuffer.textContent = "";
     }, 500);
+}
+
+function prepareTimedCaptionBuffer() {
+    const exitBuffer = activeBuffer;
+    const enterBuffer = inactiveBuffer;
+
+    enterBuffer.textContent = "";
+    enterBuffer.classList.remove('active', 'exit');
+
+    if (exitBuffer.textContent) {
+        exitBuffer.classList.remove('active');
+        exitBuffer.classList.add('exit');
+    }
+
+    // Timed captions are synchronized to audio, so do not spend the first
+    // few hundred milliseconds fading in an empty buffer.
+    enterBuffer.style.transition = 'none';
+    enterBuffer.classList.add('active');
+    void enterBuffer.offsetWidth;
+    enterBuffer.style.transition = '';
+
+    activeBuffer = enterBuffer;
+    inactiveBuffer = exitBuffer;
 }
 
 

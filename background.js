@@ -47,7 +47,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse({ success: true });
         return false;
     }
-    if (request.action === 'captionUpdate' || request.action === 'captionClear') {
+    if (request.action === 'captionUpdate' || request.action === 'captionClear' || request.action === 'captionPause' || request.action === 'captionResume') {
         // Relay to all other parts of the extension (like the overlay page)
         chrome.runtime.sendMessage(request).catch(() => { });
         return false;
@@ -219,12 +219,22 @@ async function handleGetTtsVoices() {
 }
 
 async function handleSpeakSystemTts(request) {
-    const { text, voiceName, rate } = request;
+    const { text, voiceName, rate, emitCaptions } = request;
     return new Promise((resolve) => {
         const options = {
             voiceName: voiceName,
             rate: Number(rate) || 1.0,
             onEvent: (event) => {
+                if (emitCaptions && typeof event.charIndex === 'number' && (event.type === 'word' || event.type === 'sentence')) {
+                    chrome.runtime.sendMessage({
+                        action: 'captionUpdate',
+                        text: getCaptionTextAtBoundary(text, event.charIndex),
+                        duration: 0,
+                        immediate: true,
+                        sentAtMs: Date.now()
+                    }).catch(() => { });
+                }
+
                 if (event.type === 'end' || event.type === 'interrupted' || event.type === 'cancelled' || event.type === 'error') {
                     resolve({ success: true, event: event.type });
                 }
@@ -232,4 +242,12 @@ async function handleSpeakSystemTts(request) {
         };
         chrome.tts.speak(text, options);
     });
+}
+
+function getCaptionTextAtBoundary(text, charIndex) {
+    const safeIndex = Math.max(0, Math.min(Number(charIndex) || 0, text.length));
+    const nextBreak = text.slice(safeIndex).search(/\s/);
+    const endIndex = nextBreak === -1 ? text.length : safeIndex + nextBreak;
+
+    return text.slice(0, endIndex).trim() || text.trim();
 }

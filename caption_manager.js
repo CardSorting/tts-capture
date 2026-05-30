@@ -12,13 +12,22 @@ class CaptionManager {
      * Broadcasts text and duration to the overlay.
      * @param {string} text - The caption text.
      * @param {number} duration - The duration in milliseconds.
+     * @param {Object} options - Timing options for synchronizing captions.
      */
-    broadcastCaption(text, duration) {
+    broadcastCaption(text, duration, options = {}) {
         this.sendMessage({
             action: 'captionUpdate',
             text: text,
-            duration: duration
+            duration: duration,
+            startOffsetMs: options.startOffsetMs || 0,
+            startAtMs: options.startAtMs || null,
+            immediate: !!options.immediate,
+            sentAtMs: Date.now()
         });
+    }
+
+    broadcastImmediate(text) {
+        this.broadcastCaption(text, 0, { immediate: true });
     }
 
     /**
@@ -27,6 +36,20 @@ class CaptionManager {
     broadcastClear() {
         this.sendMessage({
             action: 'captionClear'
+        });
+    }
+
+    broadcastPause() {
+        this.sendMessage({
+            action: 'captionPause',
+            sentAtMs: Date.now()
+        });
+    }
+
+    broadcastResume() {
+        this.sendMessage({
+            action: 'captionResume',
+            sentAtMs: Date.now()
         });
     }
 
