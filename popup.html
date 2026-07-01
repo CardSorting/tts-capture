@@ -70,6 +70,18 @@
       <button id="overlayBtn" class="btn btn-secondary">Open Caption Overlay</button>
     </div>
 
+    <div class="control-group" style="margin-top: 10px;">
+      <label for="exportFormat">Export Full Chat:</label>
+      <div style="display: flex; gap: 5px; align-items: center;">
+        <select id="exportFormat" class="form-control" style="flex-grow: 1;">
+          <option value="txt">Plain Text (.txt)</option>
+          <option value="md">Markdown (.md)</option>
+          <option value="json">JSON (.json)</option>
+        </select>
+        <button id="exportChatBtn" class="btn btn-secondary" style="padding: 0 10px;">Export</button>
+      </div>
+    </div>
+
     <div class="info-section">
       <p class="info-text">
         This extension finds all instances of "ChatGPT said:" on the current page and reads them aloud.

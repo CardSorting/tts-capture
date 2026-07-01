@@ -1032,6 +1032,390 @@ class ChatGPTTTSReader {
     return messages;
   }
 
+  /**
+   * Extracts image URLs from a message container.
+   * Looks for img tags and link anchors that point to image files.
+   * Returns an array of URL strings.
+   */
+  extractImagesFromContainer(container) {
+    const imageUrls = new Set();
+
+    if (!container) return [];
+
+    // Strategy 1: img tags with src
+    const imgs = container.querySelectorAll('img[src]');
+    for (const img of imgs) {
+      const src = img.getAttribute('src') || img.src;
+      // Skip tiny icons, avatars, and data URIs (inline SVGs etc.)
+      if (src && !src.startsWith('data:') && !src.startsWith('blob:')) {
+        // Filter by reasonable size (not tiny icons)
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (w === 0 || h === 0 || (w >= 50 && h >= 50)) {
+          imageUrls.add(src);
+        }
+      }
+    }
+
+    // Strategy 2: anchor links to image files (DALL-E generated images etc.)
+    const links = container.querySelectorAll('a[href]');
+    for (const link of links) {
+      const href = link.getAttribute('href') || link.href;
+      if (href && /\.(png|jpe?g|gif|webp|svg)(\?|$)/i.test(href)) {
+        imageUrls.add(href);
+      }
+    }
+
+    // Strategy 3: elements with background-image style
+    const bgEls = container.querySelectorAll('[style*="background-image"]');
+    for (const el of bgEls) {
+      const style = el.getAttribute('style') || '';
+      const match = style.match(/url\(["']?(.*?)["']?\)/);
+      if (match && match[1] && !match[1].startsWith('data:')) {
+        imageUrls.add(match[1]);
+      }
+    }
+
+    return Array.from(imageUrls);
+  }
+
+  /**
+   * Extracts the full conversation (user + assistant messages) in document order.
+   * Returns an array of { role, text, images? } objects.
+   */
+  extractFullConversation() {
+    const messages = [];
+
+    // Strategy 1: Use data-message-author-role attribute (modern ChatGPT)
+    const roleContainers = document.querySelectorAll('[data-message-author-role]');
+    if (roleContainers.length > 0) {
+      // Convert NodeList to array and sort by document position
+      const sorted = Array.from(roleContainers).sort((a, b) => {
+        return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+      });
+
+      for (const container of sorted) {
+        const role = container.getAttribute('data-message-author-role') || 'unknown';
+
+        // Extract text from markdown container if present
+        const markdownDiv = container.querySelector('.markdown') || container.querySelector('.prose');
+        let text = '';
+        if (markdownDiv) {
+          text = markdownDiv.textContent || markdownDiv.innerText;
+        } else {
+          text = container.textContent || container.innerText;
+        }
+        text = text.trim();
+
+        // Collect images
+        const images = this.extractImagesFromContainer(container);
+
+        // Skip empty messages and system/tool messages
+        if ((text || images.length > 0) && role !== 'tool') {
+          messages.push({ role, text, images });
+        }
+      }
+      return messages;
+    }
+
+    // Strategy 2: Fallback to XPath for "ChatGPT said:" and "You said:" patterns
+    const patterns = [
+      { role: 'assistant', xpath: "//text()[contains(., 'ChatGPT said:')]" },
+      { role: 'user', xpath: "//text()[contains(., 'You said:')]" }
+    ];
+
+    const allNodes = [];
+    for (const { role, xpath } of patterns) {
+      try {
+        const result = document.evaluate(xpath, document, null, XPathResult.UNORDERED_NODE_ITERATOR_TYPE, null);
+        let node;
+        while ((node = result.iterateNext())) {
+          allNodes.push({ node, role });
+        }
+      } catch (e) {
+        // ignore
+      }
+    }
+
+    // Sort by document position
+    allNodes.sort((a, b) => {
+      return (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+    });
+
+    for (const { node, role } of allNodes) {
+      let container = node.parentElement;
+      let depth = 0;
+      const MAX_DEPTH = 20;
+      let validContainer = null;
+
+      while (container && container !== document.body && depth < MAX_DEPTH) {
+        depth++;
+        if (container.classList && (
+          container.classList.contains('group') ||
+          container.classList.contains('w-full') ||
+          container.querySelector('.markdown') ||
+          container.tagName === 'ARTICLE'
+        )) {
+          validContainer = container;
+          if (container.querySelector('.markdown')) break;
+        }
+        container = container.parentElement;
+      }
+
+      const targetContainer = validContainer || node.parentElement.parentElement;
+      if (!targetContainer) continue;
+
+      const markdownDiv = targetContainer.querySelector('.markdown') || targetContainer.querySelector('.prose');
+      let text = '';
+      if (markdownDiv) {
+        text = markdownDiv.textContent || markdownDiv.innerText;
+      } else {
+        text = targetContainer.textContent || targetContainer.innerText;
+      }
+      text = text.trim();
+
+      // Remove the "said:" prefix
+      text = text.replace(/^(ChatGPT said:|You said:)\s*/i, '').trim();
+
+      // Collect images from the target container
+      const images = this.extractImagesFromContainer(targetContainer);
+
+      if (text || images.length > 0) {
+        messages.push({ role, text, images });
+      }
+    }
+
+    return messages;
+  }
+
+  /**
+   * Fetches an image URL via the background proxy to bypass CORS.
+   * Returns a Blob.
+   */
+  async fetchImageBlob(url) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage({
+        action: 'proxyFetch',
+        url: url
+      }, async response => {
+        if (chrome.runtime.lastError) {
+          return reject(new Error(chrome.runtime.lastError.message));
+        }
+        if (response && response.success) {
+          try {
+            const res = await fetch(response.data);
+            const blob = await res.blob();
+            resolve(blob);
+          } catch (e) {
+            reject(new Error('Failed to decode image: ' + e.message));
+          }
+        } else {
+          reject(new Error(response?.error || 'Failed to fetch image'));
+        }
+      });
+    });
+  }
+
+  /**
+   * Derives a file extension from a URL or content type.
+   */
+  getImageExtension(url, contentType) {
+    if (contentType) {
+      const ctMap = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/bmp': 'bmp' };
+      if (ctMap[contentType]) return ctMap[contentType];
+    }
+    const match = url.match(/\.(\w{3,4})(?:\?|$)/i);
+    if (match) {
+      const ext = match[1].toLowerCase();
+      if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp'].includes(ext)) return ext;
+    }
+    return 'png'; // default
+  }
+
+  /**
+   * Exports the full conversation in the specified format.
+   * Supported formats: 'txt', 'json', 'md'
+   * If images are found in the chat, they are bundled into a ZIP alongside the conversation file.
+   */
+  async exportChat(format = 'txt') {
+    this.updateStatus('Extracting conversation...');
+
+    try {
+      const messages = this.extractFullConversation();
+
+      if (messages.length === 0) {
+        this.notifyNoMessages();
+        return;
+      }
+
+      // Collect all image URLs across messages
+      const allImages = [];
+      for (const msg of messages) {
+        if (msg.images && msg.images.length > 0) {
+          for (const url of msg.images) {
+            allImages.push({ url, messageRole: msg.role });
+          }
+        }
+      }
+
+      const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const hasImages = allImages.length > 0 && typeof JSZip !== 'undefined';
+
+      this.updateStatus(`Exporting ${messages.length} messages${hasImages ? ` + ${allImages.length} images` : ''}...`);
+
+      // Build conversation content
+      let content = '';
+      let mimeType = 'text/plain';
+      let fileExt = 'txt';
+
+      if (format === 'json') {
+        mimeType = 'application/json';
+        fileExt = 'json';
+        content = JSON.stringify({
+          exportedAt: new Date().toISOString(),
+          source: window.location.href,
+          messageCount: messages.length,
+          imageCount: allImages.length,
+          messages: messages.map(m => ({
+            role: m.role,
+            text: m.text,
+            images: m.images || [],
+            imageFiles: (m.images || []).map((url, i) => {
+              const idx = allImages.findIndex(a => a.url === url);
+              return idx !== -1 ? `images/image_${idx + 1}.${this.getImageExtension(url)}` : null;
+            })
+          }))
+        }, null, 2);
+      } else if (format === 'md') {
+        mimeType = 'text/markdown';
+        fileExt = 'md';
+        const lines = [`# ChatGPT Conversation`, ``, `> Exported: ${new Date().toISOString()}`, `> Source: ${window.location.href}`, `> Messages: ${messages.length}`, `> Images: ${allImages.length}`, ``, `---`, ``];
+        for (const msg of messages) {
+          if (msg.role === 'user') {
+            lines.push(`### 🧑 User`, ``, msg.text, ``);
+          } else if (msg.role === 'assistant') {
+            lines.push(`### 🤖 ChatGPT`, ``, msg.text, ``);
+          } else {
+            lines.push(`### ${msg.role}`, ``, msg.text, ``);
+          }
+          // Add image references
+          if (msg.images && msg.images.length > 0) {
+            lines.push(`**Images:**`, ``);
+            for (let i = 0; i < msg.images.length; i++) {
+              const url = msg.images[i];
+              const idx = allImages.findIndex(a => a.url === url);
+              const ext = this.getImageExtension(url);
+              if (idx !== -1) {
+                lines.push(`![image](images/image_${idx + 1}.${ext})`);
+              } else {
+                lines.push(`![image](${url})`);
+              }
+            }
+            lines.push(``);
+          }
+          lines.push(`---`, ``);
+        }
+        content = lines.join('\n');
+      } else {
+        // Default: txt
+        const lines = [`ChatGPT Conversation Export`, `Exported: ${new Date().toISOString()}`, `Source: ${window.location.href}`, `Messages: ${messages.length}`, `Images: ${allImages.length}`, `${'='.repeat(60)}`, ``];
+        for (let i = 0; i < messages.length; i++) {
+          const msg = messages[i];
+          const speaker = msg.role === 'user' ? 'You' : (msg.role === 'assistant' ? 'ChatGPT' : msg.role);
+          lines.push(`[${i + 1}] ${speaker}:`);
+          if (msg.text) lines.push(msg.text);
+          if (msg.images && msg.images.length > 0) {
+            for (let j = 0; j < msg.images.length; j++) {
+              const url = msg.images[j];
+              const idx = allImages.findIndex(a => a.url === url);
+              const ext = this.getImageExtension(url);
+              if (idx !== -1) {
+                lines.push(`[Image: images/image_${idx + 1}.${ext}]`);
+              } else {
+                lines.push(`[Image: ${url}]`);
+              }
+            }
+          }
+          lines.push('');
+          lines.push('-'.repeat(60));
+          lines.push('');
+        }
+        content = lines.join('\n');
+      }
+
+      if (hasImages) {
+        // Build ZIP with conversation + images
+        const zip = new JSZip();
+
+        // Add conversation file
+        const convFilename = `conversation.${fileExt}`;
+        zip.file(convFilename, content);
+
+        // Add images
+        const imgFolder = zip.folder('images');
+        for (let i = 0; i < allImages.length; i++) {
+          const { url } = allImages[i];
+          this.updateStatus(`Downloading image ${i + 1}/${allImages.length}...`);
+          try {
+            const blob = await this.fetchImageBlob(url);
+            const ext = this.getImageExtension(url, blob.type);
+            imgFolder.file(`image_${i + 1}.${ext}`, blob);
+          } catch (err) {
+            Logger.warn(`Failed to fetch image ${i + 1}: ${url}`, err);
+            // Add a placeholder note file
+            imgFolder.file(`image_${i + 1}_FAILED.txt`, `Failed to download: ${url}\nError: ${err.message}`);
+          }
+        }
+
+        // Add a manifest
+        const manifest = {
+          exportedAt: new Date().toISOString(),
+          source: window.location.href,
+          messageCount: messages.length,
+          imageCount: allImages.length,
+          images: allImages.map((img, i) => ({
+            index: i + 1,
+            originalUrl: img.url,
+            fromRole: img.messageRole,
+            file: `images/image_${i + 1}.${this.getImageExtension(img.url)}`
+          }))
+        };
+        zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+
+        this.updateStatus('Creating ZIP archive...');
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+
+        // Trigger download
+        const zipUrl = URL.createObjectURL(zipBlob);
+        const a = document.createElement('a');
+        a.href = zipUrl;
+        a.download = `chatgpt_conversation_${timestamp}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(zipUrl);
+
+      } else {
+        // No images — download conversation file directly
+        const blob = new Blob([content], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `chatgpt_conversation_${timestamp}.${fileExt}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+
+      this.sendMessage({ type: 'downloadComplete' });
+
+    } catch (error) {
+      Logger.error('Export failed', error);
+      this.notifyError(`Export failed: ${error.message}`);
+    }
+  }
+
   // Start the reading process
   startReading(settings = {}) {
     Logger.info("startReading called with:", JSON.stringify(settings));
@@ -1597,6 +1981,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         sendResponse({ success: false, error: error.message || 'Error finding messages' });
       }
       return false; // Don't keep open
+    case 'exportChat':
+      ttsReader.exportChat(request.format || 'txt');
+      sendResponse({ success: true, status: ttsReader.getStatus() });
+      return false;
   }
 
   // Always return status for control actions

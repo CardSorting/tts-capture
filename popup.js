@@ -20,6 +20,8 @@ const stopBtn = document.getElementById('stopBtn');
 const downloadBtn = document.getElementById('downloadBtn');
 const overlayBtn = document.getElementById('overlayBtn');
 const findBtn = document.getElementById('findBtn');
+const exportChatBtn = document.getElementById('exportChatBtn');
+const exportFormat = document.getElementById('exportFormat');
 const hideVoiceBtn = document.getElementById('hideVoiceBtn');
 const restoreVoicesBtn = document.getElementById('restoreVoicesBtn');
 const statusDiv = document.getElementById('status');
@@ -63,6 +65,7 @@ function setupEventListeners() {
   downloadBtn.addEventListener('click', handleDownloadZip);
   overlayBtn.addEventListener('click', handleOpenOverlay);
   findBtn.addEventListener('click', handleFindMessages);
+  exportChatBtn.addEventListener('click', handleExportChat);
 
   rateInput.addEventListener('input', (e) => {
     rateValue.textContent = e.target.value;
@@ -763,6 +766,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         dBtn.textContent = 'Download ZIP';
         dBtn.disabled = false;
       }
+      // Reset export button if it was active
+      if (exportChatBtn && exportChatBtn.disabled) {
+        exportChatBtn.textContent = 'Export';
+        exportChatBtn.disabled = false;
+      }
       break;
     case 'downloadProgress':
       statusDiv.textContent = message.message;
@@ -774,6 +782,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const dlBtn = document.getElementById('downloadBtn');
       dlBtn.textContent = 'Download ZIP';
       dlBtn.disabled = false;
+      if (exportChatBtn) {
+        exportChatBtn.textContent = 'Export';
+        exportChatBtn.disabled = false;
+      }
       setTimeout(() => {
         updateStatus(); // Reset to ready/playing state
       }, 3000);
@@ -814,6 +826,26 @@ async function handleOpenOverlay() {
   } catch (e) {
     console.error("Exception in handleOpenOverlay:", e);
     alert("Error opening overlay. Check console.");
+  }
+}
+
+async function handleExportChat() {
+  const originalText = exportChatBtn.textContent;
+  exportChatBtn.textContent = 'Exporting...';
+  exportChatBtn.disabled = true;
+
+  try {
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    await chrome.tabs.sendMessage(tabs[0].id, {
+      action: 'exportChat',
+      format: exportFormat.value
+    });
+    // Status updates come via onMessage (downloadProgress / downloadComplete)
+  } catch (error) {
+    console.error('Error exporting chat:', error);
+    showError('Failed to export chat. Make sure you are on a ChatGPT page.');
+    exportChatBtn.textContent = originalText;
+    exportChatBtn.disabled = false;
   }
 }
 
