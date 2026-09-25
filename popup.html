@@ -4,92 +4,148 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ChatGPT TTS Reader</title>
+  <title>ChatGPT Reader</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 
 <body>
-  <div class="container">
-    <h1>ChatGPT TTS Reader</h1>
-
-    <div class="status-section">
-      <div id="status" class="status">Ready</div>
-      <div id="messageCount" class="message-count"></div>
-    </div>
-
-    <div class="settings-section">
-      <div class="control-group">
-        <label for="ttsSource">Voice Source:</label>
-        <select id="ttsSource">
-          <option value="system">System Voices (Free)</option>
-          <option value="openai">OpenAI Neural (Requires Key)</option>
-          <option value="elevenlabs">ElevenLabs (Requires Key)</option>
-        </select>
+  <div class="popup-shell">
+    <header class="app-header">
+      <div>
+        <h1>ChatGPT Reader</h1>
+        <p>Listen to assistant responses</p>
       </div>
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M4 10v4h3l5 4V6l-5 4H4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M16 9a4 4 0 0 1 0 6m2.5-8.5a7.5 7.5 0 0 1 0 11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </span>
+    </header>
 
-      <div class="control-group" id="apiKeyContainer" style="display: none;">
-        <label for="apiKey" id="apiKeyLabel">OpenAI API Key:</label>
-        <input type="password" id="apiKey" placeholder="sk-..."></input>
-      </div>
+    <nav class="section-nav" aria-label="Reader sections">
+      <a href="#responses">Responses</a>
+      <a href="#voice-settings">Voice</a>
+      <a href="#export-chat">Export</a>
+    </nav>
 
-      <div class="control-group" id="elevenLabsApiKeyContainer" style="display: none;">
-        <label for="elevenLabsApiKey">ElevenLabs API Key:</label>
-        <input type="password" id="elevenLabsApiKey" placeholder="xi-..."></input>
-      </div>
-
-      <div class="control-group">
-        <label for="voiceSelect">Voice:</label>
-        <div style="display: flex; gap: 5px;">
-          <select id="voiceSelect" class="form-control" style="flex-grow: 1;"></select>
-          <button id="hideVoiceBtn" class="btn btn-secondary" title="Hide this voice"
-            style="padding: 0 10px;">✕</button>
+    <main>
+      <section class="playback-section" aria-labelledby="playback-heading">
+        <div class="playback-heading-row">
+          <h2 id="playback-heading">Listen</h2>
+          <span id="status" class="status" role="status" aria-live="polite" aria-atomic="true">Open ChatGPT to begin</span>
         </div>
-        <div style="text-align: right; margin-top: 4px;">
-          <button id="restoreVoicesBtn" class="btn-link" style="font-size: 11px; display: none;">Restore Hidden
-            Voices</button>
+        <p id="notice" class="notice" role="alert" aria-live="assertive" hidden></p>
+        <div class="playback-controls" aria-label="Playback controls">
+          <button id="startBtn" class="btn btn-primary" type="button">Start reading</button>
+          <div class="transport-controls">
+            <button id="pauseBtn" class="btn btn-secondary" type="button" disabled>Pause</button>
+            <button id="resumeBtn" class="btn btn-secondary" type="button" disabled>Resume</button>
+            <button id="stopBtn" class="btn btn-quiet" type="button" disabled>Stop</button>
+          </div>
         </div>
-      </div>
-      <div class="control-group">
-        <label for="rateInput">Speed: <span id="rateValue">1.0</span>x</label>
-        <input type="range" id="rateInput" min="0.5" max="2.0" step="0.1" value="1.0">
-      </div>
-      <div class="control-group">
-        <label class="checkbox-label">
-          <input type="checkbox" id="autoPlayCheckbox">
-          Auto-Play New Messages
+        <p id="sourceHint" class="source-hint">Choose a voice engine in Voice settings.</p>
+        <div class="utility-controls">
+          <button id="downloadBtn" class="btn btn-secondary" type="button">Download audio ZIP</button>
+          <button id="overlayBtn" class="btn btn-quiet" type="button">Open captions</button>
+        </div>
+      </section>
+
+      <section id="responses" class="responses-section" aria-labelledby="responses-heading">
+        <div class="section-heading-row">
+          <div>
+            <h2 id="responses-heading">Responses</h2>
+            <p class="section-description">Scan the open conversation, then play any reply.</p>
+          </div>
+          <button id="findBtn" class="btn btn-outline" type="button">Find responses</button>
+        </div>
+
+        <p id="messageCount" class="message-count" role="status" aria-live="polite" aria-atomic="true">
+          Open a ChatGPT conversation to scan for replies.
+        </p>
+        <label id="searchWrap" class="search-wrap" hidden>
+          <span class="visually-hidden">Search responses</span>
+          <input id="messageSearch" type="search" placeholder="Search responses" autocomplete="off">
         </label>
-      </div>
-    </div>
+        <p id="emptyState" class="empty-state">
+          Use Find responses to locate assistant replies in this conversation.
+        </p>
+        <div id="messagesList" class="messages-list"></div>
+      </section>
 
-    <div class="controls">
-      <button id="startBtn" class="btn btn-primary">Start Reading</button>
-      <button id="pauseBtn" class="btn btn-secondary" disabled>Pause</button>
-      <button id="resumeBtn" class="btn btn-secondary" disabled>Resume</button>
-      <button id="stopBtn" class="btn btn-danger" disabled>Stop</button>
-      <button id="downloadBtn" class="btn btn-secondary">Download ZIP</button>
-      <button id="overlayBtn" class="btn btn-secondary">Open Caption Overlay</button>
-    </div>
+      <details id="voice-settings" class="settings-section">
+        <summary>
+          <span class="summary-copy">
+            <strong>Voice settings</strong>
+            <span>Engine, voice, speed, and auto-play</span>
+          </span>
+          <svg class="chevron" aria-hidden="true" viewBox="0 0 20 20" fill="none">
+            <path d="m5 7.5 5 5 5-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </summary>
+        <div class="settings-fields">
+          <div class="control-group">
+            <label for="ttsSource">Voice engine</label>
+            <select id="ttsSource">
+              <option value="system">System voices · Free</option>
+              <option value="openai">OpenAI</option>
+              <option value="elevenlabs">ElevenLabs</option>
+            </select>
+          </div>
 
-    <div class="control-group" style="margin-top: 10px;">
-      <label for="exportFormat">Export Full Chat:</label>
-      <div style="display: flex; gap: 5px; align-items: center;">
-        <select id="exportFormat" class="form-control" style="flex-grow: 1;">
-          <option value="txt">Plain Text (.txt)</option>
-          <option value="md">Markdown (.md)</option>
-          <option value="json">JSON (.json)</option>
-        </select>
-        <button id="exportChatBtn" class="btn btn-secondary" style="padding: 0 10px;">Export</button>
-      </div>
-    </div>
+          <div class="control-group" id="apiKeyContainer" hidden>
+            <label for="apiKey" id="apiKeyLabel">OpenAI API key</label>
+            <input type="password" id="apiKey" placeholder="Paste your API key" autocomplete="off" spellcheck="false">
+          </div>
 
-    <div class="info-section">
-      <p class="info-text">
-        This extension finds all instances of "ChatGPT said:" on the current page and reads them aloud.
-      </p>
-      <button id="findBtn" class="btn btn-link">Find Messages</button>
-    </div>
+          <div class="control-group" id="elevenLabsApiKeyContainer" hidden>
+            <label for="elevenLabsApiKey">ElevenLabs API key</label>
+            <input type="password" id="elevenLabsApiKey" placeholder="Paste your API key" autocomplete="off" spellcheck="false">
+          </div>
 
-    <div id="messagesList" class="messages-list"></div>
+          <div class="control-group">
+            <label for="voiceSelect">Voice</label>
+            <div class="voice-select-row">
+              <select id="voiceSelect" class="form-control"></select>
+              <button id="hideVoiceBtn" class="icon-button" type="button" title="Hide selected voice" aria-label="Hide selected voice">×</button>
+            </div>
+            <button id="restoreVoicesBtn" class="text-button" type="button" hidden>Restore hidden voices</button>
+          </div>
+
+          <div class="control-group speed-group">
+            <label for="rateInput">Speaking speed <output id="rateValue" for="rateInput">1.0</output><span aria-hidden="true">×</span></label>
+            <input type="range" id="rateInput" min="0.5" max="2.0" step="0.1" value="1.0">
+            <div class="range-labels" aria-hidden="true"><span>Slower</span><span>Faster</span></div>
+          </div>
+
+          <label class="checkbox-label" for="autoPlayCheckbox">
+            <input type="checkbox" id="autoPlayCheckbox">
+            <span><strong>Auto-play new replies</strong><small>Wait for a response to finish before reading it.</small></span>
+          </label>
+        </div>
+        <p id="sourceHintSettings" class="source-hint settings-hint">System voices use voices installed in your browser or operating system.</p>
+      </details>
+
+      <section id="export-chat" class="export-section" aria-labelledby="export-heading">
+        <div class="section-heading-row">
+          <div>
+            <h2 id="export-heading">Export conversation</h2>
+            <p class="section-description">Save the full conversation as a file.</p>
+          </div>
+        </div>
+        <div class="export-controls">
+          <label for="exportFormat">File format</label>
+          <div class="export-action-row">
+            <select id="exportFormat" class="form-control">
+              <option value="txt">Plain text · .txt</option>
+              <option value="md">Markdown · .md</option>
+              <option value="json">JSON · .json</option>
+            </select>
+            <button id="exportChatBtn" class="btn btn-secondary" type="button">Export</button>
+          </div>
+        </div>
+      </section>
+    </main>
   </div>
 
   <script src="config.js"></script>

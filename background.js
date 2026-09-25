@@ -52,7 +52,27 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         chrome.runtime.sendMessage(request).catch(() => { });
         return false;
     }
+    if (request.action === 'sendTtsEngineEvent') {
+        handleSendTtsEngineEvent(request)
+            .then(sendResponse)
+            .catch(error => sendResponse({ success: false, error: error.message }));
+        return true;
+    }
 });
+
+async function handleSendTtsEngineEvent(request) {
+    try {
+        const response = await fetch(`http://localhost:8000/${request.endpoint}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request.payload)
+        });
+        return { success: response.ok };
+    } catch (error) {
+        console.warn("Failed to contact VTuber engine via background fetch:", error);
+        return { success: false, error: error.message };
+    }
+}
 
 async function handleProxyFetch(request) {
     try {

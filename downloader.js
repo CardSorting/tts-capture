@@ -85,7 +85,7 @@ class OpenAIDownloader {
         for (let chunk of chunks) {
             if (!settings.apiKey) throw new Error("OpenAI API Key required");
 
-            const base64Data = await this.ttsReader.openAIClient.fetchSpeechRaw(
+            const base64Data = await this.ttsReader.apiClient.fetchSpeechRaw(
                 chunk,
                 voice,
                 settings.apiKey,

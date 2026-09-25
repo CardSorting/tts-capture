@@ -13,6 +13,11 @@ class AutoPlayManager {
     constructor(config) {
         this.onMessageComplete = config.onMessageComplete;
         this.debugLog = config.onDebugLog || console.log;
+        this.isGenerating = config.isGenerating || (() => false);
+        this.extractMessageText = config.extractMessageText || (container => {
+            const body = container.querySelector('.markdown') || container.querySelector('.prose');
+            return body ? (body.textContent || body.innerText || '').trim() : '';
+        });
 
         // Track active observers to prevent memory leaks
         // Map<ContainerElement, { observer: MutationObserver, timeout: TimeoutID, safetyTimeout: TimeoutID }>
@@ -20,7 +25,8 @@ class AutoPlayManager {
 
         // Constants
         this.DEBOUNCE_DELAY_MS = 2000;
-        this.MAX_WAIT_TIME_MS = 300000; // 5 minutes max wait safety
+        this.MAX_WAIT_TIME_MS = 900000; // 15 minutes max wait safety
+        this.GENERATION_RECHECK_MS = 1000;
         this.CLEANUP_INTERVAL_MS = 10000; // Check for detached nodes every 10s
 
         // Start periodic cleanup
@@ -51,14 +57,28 @@ class AutoPlayManager {
         let timeoutId;
         let safetyTimeoutId;
 
+        const scheduleComplete = (delay = this.DEBOUNCE_DELAY_MS) => {
+            if (timeoutId) clearTimeout(timeoutId);
+            timeoutId = setTimeout(onComplete, delay);
+            const monitor = this.activeMonitors.get(container);
+            if (monitor) monitor.timeoutId = timeoutId;
+        };
+
         const onComplete = () => {
+            if (!container.isConnected) {
+                this.cleanupMonitor(container);
+                return;
+            }
+
+            if (this.isGenerating(container)) {
+                scheduleComplete(this.GENERATION_RECHECK_MS);
+                return;
+            }
+
             this.cleanupMonitor(container);
             this.debugLog('AutoPlayManager: Message generation assumed complete.');
 
-            // Extract final text
-            const markdownDiv = container.querySelector('.markdown') || container.querySelector('.prose');
-            const finalText = markdownDiv ? (markdownDiv.textContent || markdownDiv.innerText) : "";
-
+            const finalText = this.extractMessageText(container);
             if (finalText && this.onMessageComplete) {
                 this.onMessageComplete(finalText, container);
             }
@@ -66,8 +86,7 @@ class AutoPlayManager {
 
         const observer = new MutationObserver(() => {
             // Activity detected, reset timer
-            if (timeoutId) clearTimeout(timeoutId);
-            timeoutId = setTimeout(onComplete, this.DEBOUNCE_DELAY_MS);
+            scheduleComplete();
         });
 
         // Start observing
@@ -78,7 +97,7 @@ class AutoPlayManager {
         });
 
         // Set initial timeout (in case it was already done or paused)
-        timeoutId = setTimeout(onComplete, this.DEBOUNCE_DELAY_MS);
+        scheduleComplete();
 
         // Set Safety Timeout (Hard stop)
         safetyTimeoutId = setTimeout(() => {

@@ -12,7 +12,8 @@
     "https://chatgpt.com/*",
     "https://api.openai.com/*",
     "https://translate.google.com/*",
-    "https://api.elevenlabs.io/*"
+    "https://api.elevenlabs.io/*",
+    "http://localhost:8000/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -20,13 +21,17 @@
   "content_scripts": [
     {
       "matches": [
-        "https://chatgpt.com/*"
+        "https://chatgpt.com/*",
+        "https://*.chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://*.chat.openai.com/*"
       ],
       "js": [
         "jszip.min.js",
         "config.js",
         "downloader.js",
         "voice_manager.js",
+        "conversation_dom.js",
         "autoplay_manager.js",
         "caption_manager.js",
         "content.js"

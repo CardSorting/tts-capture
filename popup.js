@@ -25,8 +25,12 @@ const exportFormat = document.getElementById('exportFormat');
 const hideVoiceBtn = document.getElementById('hideVoiceBtn');
 const restoreVoicesBtn = document.getElementById('restoreVoicesBtn');
 const statusDiv = document.getElementById('status');
+const noticeDiv = document.getElementById('notice');
 const messageCountDiv = document.getElementById('messageCount');
 const messagesListDiv = document.getElementById('messagesList');
+const messageSearchInput = document.getElementById('messageSearch');
+const searchWrap = document.getElementById('searchWrap');
+const emptyStateDiv = document.getElementById('emptyState');
 const voiceSelect = document.getElementById('voiceSelect');
 const rateInput = document.getElementById('rateInput');
 const rateValue = document.getElementById('rateValue');
@@ -37,6 +41,15 @@ const elevenLabsApiKeyInput = document.getElementById('elevenLabsApiKey');
 const apiKeyContainer = document.getElementById('apiKeyContainer');
 const elevenLabsApiKeyContainer = document.getElementById('elevenLabsApiKeyContainer');
 const autoPlayCheckbox = document.getElementById('autoPlayCheckbox');
+const sourceHintDiv = document.getElementById('sourceHint');
+const sourceHintSettingsDiv = document.getElementById('sourceHintSettings');
+
+let connectionAvailable = false;
+let activeTabId = null;
+let activeMessageIndex = null;
+let operationStatus = null;
+let operationStatusTimeout = null;
+const liveMessageIndexes = new Map();
 
 // VoiceManager is now loaded from voice_manager.js
 const voiceManager = new VoiceManager(voiceSelect, ttsSource);
@@ -47,9 +60,6 @@ document.addEventListener('DOMContentLoaded', () => {
   loadSettings();
   initializeUI();
   checkStatus();
-
-  // Status polling
-  setInterval(checkStatus, 1000);
 });
 
 function initializeUI() {
@@ -66,6 +76,10 @@ function setupEventListeners() {
   overlayBtn.addEventListener('click', handleOpenOverlay);
   findBtn.addEventListener('click', handleFindMessages);
   exportChatBtn.addEventListener('click', handleExportChat);
+  messageSearchInput.addEventListener('input', () => {
+    currentPage = 1;
+    renderCurrentPage();
+  });
 
   rateInput.addEventListener('input', (e) => {
     rateValue.textContent = e.target.value;
@@ -122,16 +136,59 @@ function setupEventListeners() {
   });
 }
 
+function getReaderSettings() {
+  return {
+    voiceName: voiceSelect.value,
+    rate: Number(rateInput.value) || 1,
+    source: ttsSource.value,
+    apiKey: apiKeyInput.value,
+    elevenLabsApiKey: elevenLabsApiKeyInput.value,
+    lang: voiceSelect.selectedOptions[0]?.dataset.lang || 'en-US',
+    autoPlay: autoPlayCheckbox.checked
+  };
+}
+
+function isSupportedChatUrl(url) {
+  if (!url) return false;
+  try {
+    const hostname = new URL(url).hostname;
+    return hostname === 'chatgpt.com' || hostname.endsWith('.chatgpt.com') ||
+      hostname === 'chat.openai.com' || hostname.endsWith('.chat.openai.com');
+  } catch (_) {
+    return false;
+  }
+}
+
+async function getActiveChatTab() {
+  activeTabId = null;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.id) throw new Error('No active browser tab is available.');
+
+  activeTabId = tab.id;
+  const url = tab.url || tab.pendingUrl;
+  if (!isSupportedChatUrl(url)) {
+    throw new Error('Open a conversation on chatgpt.com, then try again.');
+  }
+  return tab;
+}
+
+async function sendToActiveChat(request) {
+  const tab = await getActiveChatTab();
+  try {
+    return await chrome.tabs.sendMessage(tab.id, request);
+  } catch (error) {
+    const message = error?.message || '';
+    if (/receiving end does not exist|could not establish connection|message port closed/i.test(message)) {
+      throw new Error('The reader is not connected to this page. Reload the ChatGPT tab, then try again.');
+    }
+    throw error;
+  }
+}
+
 function toggleApiKeyInput() {
   const mode = ttsSource.value;
-  apiKeyContainer.style.display = 'none';
-  elevenLabsApiKeyContainer.style.display = 'none';
-
-  if (mode === 'openai') {
-    apiKeyContainer.style.display = 'block';
-  } else if (mode === 'elevenlabs') {
-    elevenLabsApiKeyContainer.style.display = 'block';
-  }
+  apiKeyContainer.hidden = mode !== 'openai';
+  elevenLabsApiKeyContainer.hidden = mode !== 'elevenlabs';
 }
 
 // Populate voice dropdown (Delegated to VoiceManager)
@@ -156,117 +213,62 @@ function saveSettings() {
 // Load settings
 // Load settings
 async function loadSettings() {
-  const settings = await voiceManager.loadSettings();
+  try {
+    const settings = await voiceManager.loadSettings();
 
-  // Config fallback
-  if (typeof CONFIG !== 'undefined' && CONFIG.openaiApiKey && !settings.apiKey) {
-    settings.apiKey = CONFIG.openaiApiKey;
-    apiKeyInput.value = CONFIG.openaiApiKey;
+    if (typeof CONFIG !== 'undefined' && CONFIG.openaiApiKey && !settings.apiKey) {
+      settings.apiKey = CONFIG.openaiApiKey;
+      apiKeyInput.value = CONFIG.openaiApiKey;
+    }
+
+    if (settings.source) ttsSource.value = settings.source;
+    if (settings.apiKey) apiKeyInput.value = settings.apiKey;
+    if (settings.elevenLabsApiKey) elevenLabsApiKeyInput.value = settings.elevenLabsApiKey;
+
+    if (settings.rate !== undefined && settings.rate !== null) {
+      rateInput.value = settings.rate;
+      rateValue.value = settings.rate;
+      rateValue.textContent = settings.rate;
+    }
+    autoPlayCheckbox.checked = Boolean(settings.autoPlay);
+
+    toggleApiKeyInput();
+    if (settings.voiceName) voiceManager.setPreferredVoice(settings.voiceName);
+    await voiceManager.render();
+    updateInterfaceForSource();
+    updateHideButtonState();
+  } catch (error) {
+    console.error('Could not load reader settings:', error);
+    showError('Could not load saved voice settings. Your current choices will still work for this session.');
   }
-
-  if (settings.source) ttsSource.value = settings.source;
-  if (settings.apiKey) apiKeyInput.value = settings.apiKey;
-  if (settings.elevenLabsApiKey) elevenLabsApiKeyInput.value = settings.elevenLabsApiKey;
-
-  if (settings.rate) {
-    rateInput.value = settings.rate;
-    rateValue.textContent = settings.rate;
-  }
-  if (settings.autoPlay) {
-    autoPlayCheckbox.checked = settings.autoPlay;
-  }
-
-  toggleApiKeyInput();
-
-  // Set stored preference before populating
-  if (settings.voiceName) {
-    voiceManager.setPreferredVoice(settings.voiceName);
-  }
-
-  if (settings.voiceName) {
-    voiceManager.setPreferredVoice(settings.voiceName);
-  }
-
-  voiceManager.render(); // Re-populate based on loaded source using manager
-  updateInterfaceForSource(); // Apply initial UI state
-  updateHideButtonState();
 }
 
 function updateHideButtonState() {
   // Only show hide button for system voices
   if (ttsSource.value === 'system') {
-    hideVoiceBtn.style.display = 'inline-block';
+    hideVoiceBtn.hidden = false;
     if (voiceManager.hiddenVoices.size > 0) {
-      restoreVoicesBtn.style.display = 'inline-block';
-      restoreVoicesBtn.textContent = `Restore ${voiceManager.hiddenVoices.size} Hidden Voices`;
+      restoreVoicesBtn.hidden = false;
+      restoreVoicesBtn.textContent = `Restore ${voiceManager.hiddenVoices.size} hidden voices`;
     } else {
-      restoreVoicesBtn.style.display = 'none';
+      restoreVoicesBtn.hidden = true;
     }
   } else {
-    hideVoiceBtn.style.display = 'none';
-    restoreVoicesBtn.style.display = 'none';
+    hideVoiceBtn.hidden = true;
+    restoreVoicesBtn.hidden = true;
   }
 }
 
 // Update UI based on source selection
 function updateInterfaceForSource() {
-  const mode = ttsSource.value;
-  const playbackControls = [startBtn, pauseBtn, resumeBtn, stopBtn];
-
-  if (mode === 'openai') {
-    // Disable/Hide playback controls
-    playbackControls.forEach(btn => {
-      btn.style.display = 'none';
-    });
-
-    // Ensure download button is visible and primary
-    downloadBtn.style.display = 'inline-block';
-    downloadBtn.classList.remove('btn-secondary');
-    downloadBtn.classList.add('btn-primary');
-
-    // Update status to inform user
-    if (!currentStatus.isPlaying) { // Only override if not doing something active
-      statusDiv.textContent = "OpenAI Mode: Download Only";
-      statusDiv.style.color = "#10a37f"; // ChatGPT green-ish
-    }
-
-  } else if (mode === 'elevenlabs') {
-    // ElevenLabs Mode - Allow Playback for now? Or just download? 
-    // OpenAI was download only due to cost/latency? Or just implementation?
-    // Assuming ElevenLabs is similar latency/cost, maybe stick to download only?
-    // Wait, let's allow playback if the user wants to burn credits. 
-    // Actually, standard TTS often allows playback. OpenAI mode was likely restricted due to streaming complexity?
-    // Let's allow Playback for ElevenLabs if possible, but safely fallback to download only if implementation is complex.
-    // Implementation plan says "Verify audio plays", so we want playback.
-
-    // RESTORE CONTROLS
-    playbackControls.forEach(btn => {
-      btn.style.display = 'inline-block';
-    });
-
-    downloadBtn.classList.remove('btn-primary');
-    downloadBtn.classList.add('btn-secondary');
-
-    if (statusDiv.textContent === "OpenAI Mode: Download Only") {
-      statusDiv.textContent = "Ready";
-      statusDiv.style.color = "";
-    }
-
-  } else {
-    // Restore System Mode
-    playbackControls.forEach(btn => {
-      btn.style.display = 'inline-block';
-    });
-
-    downloadBtn.classList.remove('btn-primary');
-    downloadBtn.classList.add('btn-secondary');
-
-    // Reset status text if it was the placeholder
-    if (statusDiv.textContent === "OpenAI Mode: Download Only") {
-      statusDiv.textContent = "Ready";
-      statusDiv.style.color = "";
-    }
-  }
+  const descriptions = {
+    system: 'Uses voices installed in your browser or operating system.',
+    openai: 'OpenAI voices support playback and downloads. An API key is required.',
+    elevenlabs: 'ElevenLabs voices support playback and downloads. An API key is required.'
+  };
+  const description = descriptions[ttsSource.value] || descriptions.system;
+  sourceHintDiv.textContent = description;
+  sourceHintSettingsDiv.textContent = description;
   updateHideButtonState();
 }
 
@@ -274,21 +276,12 @@ function updateInterfaceForSource() {
 async function updateLiveSettings() {
   if (currentStatus.isPlaying) {
     try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      await chrome.tabs.sendMessage(tabs[0].id, {
+      await sendToActiveChat({
         action: 'updateSettings',
-        settings: {
-          voiceName: voiceSelect.value,
-          rate: parseFloat(rateInput.value),
-          source: ttsSource.value,
-          apiKey: apiKeyInput.value,
-          elevenLabsApiKey: elevenLabsApiKeyInput.value,
-          lang: voiceSelect.selectedOptions[0]?.dataset.lang,
-          autoPlay: autoPlayCheckbox.checked
-        }
+        settings: getReaderSettings()
       });
     } catch (error) {
-      console.log('Error updating settings:', error);
+      console.debug('Live settings were not sent:', error.message);
     }
   }
 }
@@ -298,223 +291,191 @@ async function updateLiveSettings() {
  * Initiates TTS playback on the active tab.
  */
 async function handleStart() {
-  const originalText = startBtn.textContent;
-  startBtn.textContent = 'Starting...';
+  clearNotice();
   startBtn.disabled = true;
+  startBtn.textContent = 'Starting…';
+  activeMessageIndex = null;
 
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const response = await chrome.tabs.sendMessage(tabs[0].id, {
-      action: 'start',
-      settings: {
-        voiceName: voiceSelect.value,
-        rate: parseFloat(rateInput.value),
-        source: ttsSource.value,
-        apiKey: apiKeyInput.value,
-        elevenLabsApiKey: elevenLabsApiKeyInput.value,
-        lang: voiceSelect.selectedOptions[0]?.dataset.lang
-      }
-    });
-
-    if (response && response.success) {
-      currentStatus = response.status;
-      updateUI();
-    } else {
-      // If immediate failure without exception
-      startBtn.textContent = originalText;
-      startBtn.disabled = false;
-    }
+    const response = await sendToActiveChat({ action: 'start', settings: getReaderSettings() });
+    if (!response || !response.success) throw new Error(response?.error || 'The reader could not start.');
+    currentStatus = response.status || currentStatus;
+    updateUI();
   } catch (error) {
-    console.error('Error starting TTS:', error);
-    showError('Failed to start reading. Make sure you are on a ChatGPT page.');
-    startBtn.textContent = originalText;
-    startBtn.disabled = false;
+    showError(error.message || 'Could not start reading.');
+  } finally {
+    startBtn.textContent = 'Start reading';
+    updateUI();
   }
 }
 
-// Handle pause button
-async function handlePause() {
+async function sendPlaybackAction(action) {
+  clearNotice();
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const response = await chrome.tabs.sendMessage(tabs[0].id, { action: 'pause' });
-
-    if (response && response.success) {
-      currentStatus = response.status;
-      updateUI();
-    }
+    const response = await sendToActiveChat({ action });
+    if (!response || !response.success) throw new Error(response?.error || 'The playback action did not complete.');
+    currentStatus = response.status || currentStatus;
+    if (action === 'stop') activeMessageIndex = null;
+    updateUI();
   } catch (error) {
-    console.error('Error pausing TTS:', error);
+    showError(error.message || 'Could not control playback.');
   }
 }
 
-// Handle resume button
-async function handleResume() {
-  try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const response = await chrome.tabs.sendMessage(tabs[0].id, { action: 'resume' });
-
-    if (response && response.success) {
-      currentStatus = response.status;
-      updateUI();
-    }
-  } catch (error) {
-    console.error('Error resuming TTS:', error);
-  }
+function handlePause() {
+  return sendPlaybackAction('pause');
 }
 
-// Handle stop button
-async function handleStop() {
-  try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const response = await chrome.tabs.sendMessage(tabs[0].id, { action: 'stop' });
-
-    if (response && response.success) {
-      currentStatus = response.status;
-      updateUI();
-    }
-  } catch (error) {
-    console.error('Error stopping TTS:', error);
-  }
+function handleResume() {
+  return sendPlaybackAction('resume');
 }
 
-// Handle download ZIP button
+function handleStop() {
+  return sendPlaybackAction('stop');
+}
+
 async function handleDownloadZip() {
-  const originalText = downloadBtn.textContent;
-  downloadBtn.textContent = 'Starting...';
+  clearNotice();
   downloadBtn.disabled = true;
+  downloadBtn.textContent = 'Preparing…';
 
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    await chrome.tabs.sendMessage(tabs[0].id, {
-      action: 'downloadZip',
-      action: 'downloadZip',
-      settings: {
-        voiceName: voiceSelect.value,
-        rate: parseFloat(rateInput.value),
-        source: ttsSource.value,
-        apiKey: apiKeyInput.value,
-        elevenLabsApiKey: elevenLabsApiKeyInput.value,
-        lang: voiceSelect.selectedOptions[0]?.dataset.lang || 'en-US',
-        autoPlay: autoPlayCheckbox.checked
-      }
-    });
-    // Note: Progress updates come via onMessage
+    const response = await sendToActiveChat({ action: 'downloadZip', settings: getReaderSettings() });
+    if (!response || !response.success) throw new Error(response?.error || 'The audio archive could not be created.');
   } catch (error) {
-    console.error('Error initiating download:', error);
-    showError('Failed to start download.');
-    downloadBtn.textContent = originalText;
+    showError(error.message || 'Could not start the audio download.');
+  } finally {
     downloadBtn.disabled = false;
+    downloadBtn.textContent = 'Download audio ZIP';
   }
 }
 
-/**
- * Handles the click event for the Find Messages button.
- * Scans the active tab for ChatGPT messages.
- */
 async function handleFindMessages() {
-  const originalText = findBtn.textContent;
-  findBtn.textContent = 'Scanning...';
+  clearNotice();
   findBtn.disabled = true;
-  messageCountDiv.textContent = 'Searching...';
+  findBtn.textContent = 'Scanning…';
+  messageCountDiv.textContent = 'Scanning the conversation…';
   messageCountDiv.className = 'message-count';
 
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const response = await chrome.tabs.sendMessage(tabs[0].id, { action: 'findMessages' });
+    const response = await sendToActiveChat({ action: 'findMessages' });
+    if (!response || !response.success) throw new Error(response?.error || 'Responses could not be found.');
 
-    if (response && response.success) {
-      allMessages = response.messages;
-      currentPage = 1;
-
-      messageCountDiv.textContent = `Found ${response.count} message(s)`;
-      messageCountDiv.className = 'message-count';
-
-      if (response.count === 0) {
-        messageCountDiv.textContent = 'No messages found. Make sure you are on a ChatGPT conversation page.';
-        messageCountDiv.className = 'message-count error';
-        messagesListDiv.innerHTML = '';
-      } else {
-        renderCurrentPage();
-      }
+    allMessages = Array.isArray(response.messages) ? response.messages.filter(text => typeof text === 'string') : [];
+    liveMessageIndexes.clear();
+    if (Array.isArray(response.messageIds)) {
+      response.messageIds.forEach((messageId, index) => {
+        if (messageId && index < allMessages.length) liveMessageIndexes.set(messageId, index);
+      });
     }
+    currentPage = 1;
+    activeMessageIndex = null;
+    renderCurrentPage();
   } catch (error) {
-    console.error('Error finding messages:', error);
-    showError('Failed to find messages. Make sure you are on a ChatGPT page.');
+    console.error('Error finding responses:', error);
+    showError(error.message || 'Could not scan this page.');
+    allMessages = [];
+    liveMessageIndexes.clear();
+    messagesListDiv.replaceChildren();
+    searchWrap.hidden = true;
+    emptyStateDiv.hidden = false;
+    emptyStateDiv.textContent = 'Open a ChatGPT conversation and try Find responses again.';
   } finally {
-    findBtn.textContent = originalText;
     findBtn.disabled = false;
+    findBtn.textContent = 'Find responses';
   }
 }
 
-function renderCurrentPage() {
-  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
-  const endIndex = startIndex + ITEMS_PER_PAGE;
-  const pageMessages = allMessages.slice(startIndex, endIndex);
-
-  // Pass true for `isPagination` to handle clearing/appending correctly if needed
-  // simplified: displayMessages handles the list clearing.
-  displayMessages(pageMessages, startIndex);
-  renderPagination();
+function getFilteredMessages() {
+  const query = messageSearchInput.value.trim().toLocaleLowerCase();
+  return allMessages
+    .map((text, index) => ({ text, index }))
+    .filter(item => !query || item.text.toLocaleLowerCase().includes(query));
 }
 
-function renderPagination() {
-  // Remove existing pagination if any
-  const existingNav = document.querySelector('.pagination-controls');
-  if (existingNav) existingNav.remove();
+function renderCurrentPage() {
+  const filteredMessages = getFilteredMessages();
+  const totalPages = Math.max(1, Math.ceil(filteredMessages.length / ITEMS_PER_PAGE));
+  currentPage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
+  const pageItems = filteredMessages.slice(startIndex, startIndex + ITEMS_PER_PAGE);
 
-  if (allMessages.length <= ITEMS_PER_PAGE) return;
+  searchWrap.hidden = allMessages.length === 0;
+  if (allMessages.length === 0) {
+    emptyStateDiv.textContent = 'No assistant responses were found. Let the response finish loading, then scan again.';
+    emptyStateDiv.hidden = false;
+  } else if (filteredMessages.length === 0) {
+    emptyStateDiv.textContent = 'No responses match that search. Try a different word or phrase.';
+    emptyStateDiv.hidden = false;
+  } else {
+    emptyStateDiv.hidden = true;
+  }
 
-  const totalPages = Math.ceil(allMessages.length / ITEMS_PER_PAGE);
+  const query = messageSearchInput.value.trim();
+  messageCountDiv.textContent = query
+    ? `${filteredMessages.length} of ${allMessages.length} responses`
+    : `${allMessages.length} response${allMessages.length === 1 ? '' : 's'}`;
+  messageCountDiv.className = 'message-count';
 
-  const nav = document.createElement('div');
+  displayMessages(pageItems);
+  renderPagination(filteredMessages.length);
+}
+
+function renderPagination(filteredCount) {
+  document.querySelector('.pagination-controls')?.remove();
+  if (filteredCount <= ITEMS_PER_PAGE) return;
+
+  const totalPages = Math.ceil(filteredCount / ITEMS_PER_PAGE);
+  const nav = document.createElement('nav');
   nav.className = 'pagination-controls';
+  nav.setAttribute('aria-label', 'Response pages');
 
   const prevBtn = document.createElement('button');
+  prevBtn.type = 'button';
   prevBtn.className = 'pagination-btn';
   prevBtn.textContent = 'Previous';
+  prevBtn.setAttribute('aria-label', 'Previous page');
   prevBtn.disabled = currentPage === 1;
-  prevBtn.onclick = () => {
+  prevBtn.addEventListener('click', () => {
     if (currentPage > 1) {
       currentPage--;
       renderCurrentPage();
     }
-  };
+  });
 
   const info = document.createElement('span');
   info.className = 'pagination-info';
+  info.setAttribute('aria-live', 'polite');
   info.textContent = `Page ${currentPage} of ${totalPages}`;
 
   const nextBtn = document.createElement('button');
+  nextBtn.type = 'button';
   nextBtn.className = 'pagination-btn';
   nextBtn.textContent = 'Next';
+  nextBtn.setAttribute('aria-label', 'Next page');
   nextBtn.disabled = currentPage === totalPages;
-  nextBtn.onclick = () => {
+  nextBtn.addEventListener('click', () => {
     if (currentPage < totalPages) {
       currentPage++;
       renderCurrentPage();
     }
-  };
+  });
 
-  nav.appendChild(prevBtn);
-  nav.appendChild(info);
-  nav.appendChild(nextBtn);
-
+  nav.append(prevBtn, info, nextBtn);
   messagesListDiv.appendChild(nav);
 }
 
-// Check current status
 async function checkStatus() {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    const response = await chrome.tabs.sendMessage(tabs[0].id, { action: 'status' });
-
-    if (response && response.success) {
-      currentStatus = response.status;
-      updateUI();
-    }
+    const response = await sendToActiveChat({ action: 'status' });
+    connectionAvailable = true;
+    if (response?.success && response.status) currentStatus = response.status;
+    if (noticeDiv.textContent.includes('not connected')) clearNotice();
+    updateUI();
   } catch (error) {
-    // Content script might not be loaded yet, that's okay
-    console.log('Could not get status:', error);
+    connectionAvailable = false;
+    if (error.message && error.message.startsWith('The reader is not connected')) showError(error.message);
+    updateUI();
   }
 }
 
@@ -525,7 +486,10 @@ const ITEMS_PER_PAGE = 10;
 
 // Update UI based on current status
 function updateUI() {
-  if (currentStatus.isPlaying) {
+  if (operationStatus) {
+    statusDiv.textContent = operationStatus.text;
+    statusDiv.className = `status${operationStatus.state ? ` ${operationStatus.state}` : ''}`;
+  } else if (currentStatus.isPlaying) {
     if (currentStatus.isPaused) {
       statusDiv.textContent = 'Paused';
       statusDiv.className = 'status paused';
@@ -534,19 +498,9 @@ function updateUI() {
       resumeBtn.disabled = false;
       stopBtn.disabled = false;
     } else {
-      // New format: Message X of Y
-      const msgNum = currentStatus.currentMessage || 1;
-      const totalMsg = currentStatus.totalMessages || 0;
-      let text = `Reading message ${msgNum} of ${totalMsg}`;
-
-      // Optional: Show chunk info if available
-      /*
-      if (currentStatus.totalChunks > 1) {
-        text += ` (part ${currentStatus.currentChunk}/${currentStatus.totalChunks})`;
-      }
-      */
-
-      statusDiv.textContent = text;
+      const messageNumber = currentStatus.currentMessage || 1;
+      const totalMessages = currentStatus.totalMessages || 1;
+      statusDiv.textContent = `Reading response ${messageNumber} of ${totalMessages}`;
       statusDiv.className = 'status playing';
       startBtn.disabled = true;
       pauseBtn.disabled = false;
@@ -554,18 +508,32 @@ function updateUI() {
       stopBtn.disabled = false;
     }
   } else {
-    statusDiv.textContent = 'Ready';
-    statusDiv.className = 'status';
+    statusDiv.textContent = currentStatus.completed
+      ? 'Reading complete'
+      : (connectionAvailable ? 'Ready' : 'Open ChatGPT to begin');
+    statusDiv.className = currentStatus.completed ? 'status complete' : 'status';
     startBtn.disabled = false;
     pauseBtn.disabled = true;
     resumeBtn.disabled = true;
-    stopBtn.disabled = currentStatus.totalMessages === 0;
+    stopBtn.disabled = true;
   }
 
-  if (currentStatus.totalMessages > 0) {
-    messageCountDiv.textContent = `${currentStatus.totalMessages} message(s) found`;
-    messageCountDiv.className = 'message-count';
-  }
+  updateActiveMessageCard();
+}
+
+function updateActiveMessageCard() {
+  const statusIndex = currentStatus.isPlaying && currentStatus.totalMessages > 0
+    ? currentStatus.currentMessage - 1
+    : null;
+  const selectedIndex = activeMessageIndex !== null ? activeMessageIndex : statusIndex;
+
+  messagesListDiv.querySelectorAll('.message-item').forEach(item => {
+    const isActive = Number(item.dataset.messageIndex) === selectedIndex;
+    item.classList.toggle('active', isActive);
+    const playButton = item.querySelector('.message-play');
+    if (isActive) playButton?.setAttribute('aria-current', 'true');
+    else playButton?.removeAttribute('aria-current');
+  });
 }
 
 // Update status display
@@ -574,258 +542,273 @@ function updateStatus() {
 }
 
 // Display found messages
-function displayMessages(messages, startIndexOffset = 0) {
-  messagesListDiv.innerHTML = '';
+function displayMessages(items) {
+  messagesListDiv.replaceChildren();
+  if (!items || items.length === 0) return;
 
-  if (messages && messages.length > 0) {
-    const title = document.createElement('h3');
-    // Don't show total here, it's confusing with pagination. 
-    // Just "Messages" or maybe "Page X"
-    title.textContent = `Messages`;
-    messagesListDiv.appendChild(title);
+  const title = document.createElement('h3');
+  title.textContent = 'Conversation replies';
+  messagesListDiv.appendChild(title);
 
-    messages.forEach((message, idx) => {
-      const globalIndex = startIndexOffset + idx; // Calculate actual index in full list
+  items.forEach(({ text, index }) => {
+    const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+    const item = document.createElement('article');
+    item.className = 'message-item';
+    item.dataset.messageIndex = String(index);
 
-      const messageDiv = document.createElement('div');
-      messageDiv.className = 'message-item';
-      if (currentStatus.isPlaying && currentStatus.currentMessage === globalIndex + 1) {
-        messageDiv.classList.add('active');
-      }
+    const badge = document.createElement('span');
+    badge.className = 'message-badge';
+    badge.textContent = String(index + 1);
+    badge.setAttribute('aria-hidden', 'true');
 
-      // Badge
-      const badge = document.createElement('div');
-      badge.className = 'message-badge';
-      badge.textContent = globalIndex + 1;
+    const playButton = document.createElement('button');
+    playButton.type = 'button';
+    playButton.className = 'message-play';
+    playButton.setAttribute('aria-label', `Read response ${index + 1}, ${wordCount} words`);
 
-      // Unread/Read indicator could go here
+    const preview = document.createElement('span');
+    preview.className = 'message-preview';
+    preview.textContent = text;
 
-      // Content Wrapper
-      const wrapper = document.createElement('div');
-      wrapper.className = 'message-content-wrapper';
+    const meta = document.createElement('span');
+    meta.className = 'message-meta';
+    meta.textContent = `${wordCount} words`;
+    playButton.append(preview, meta);
+    playButton.addEventListener('click', () => playMessage(index));
 
-      const preview = document.createElement('div');
-      preview.className = 'message-preview';
-      preview.textContent = message;
+    const actions = document.createElement('div');
+    actions.className = 'message-actions';
 
-      const meta = document.createElement('div');
-      meta.className = 'message-meta';
-      const wordCount = message.split(/\s+/).length;
-      meta.textContent = `${wordCount} words`;
+    const downloadButton = document.createElement('button');
+    downloadButton.type = 'button';
+    downloadButton.className = 'msg-download-btn';
+    downloadButton.title = 'Download this response';
+    downloadButton.setAttribute('aria-label', `Download response ${index + 1}`);
+    downloadButton.innerHTML = `
+      <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" stroke-width="1.7" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m0 0 4-4m-4 4-4-4M5 16.5v2A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-2" />
+      </svg>
+    `;
+    downloadButton.addEventListener('click', () => handleSingleDownload(index, downloadButton));
+    actions.appendChild(downloadButton);
 
-      wrapper.appendChild(preview);
-      wrapper.appendChild(meta);
+    item.append(badge, playButton, actions);
+    messagesListDiv.appendChild(item);
+  });
 
-      // Wrapper click triggers playback
-      wrapper.addEventListener('click', () => {
-        playMessage(globalIndex);
-      });
-
-      // Actions Container
-      const actions = document.createElement('div');
-      actions.className = 'message-actions';
-
-      const downloadBtn = document.createElement('button');
-      downloadBtn.className = 'msg-download-btn';
-      downloadBtn.title = 'Download this message';
-      downloadBtn.innerHTML = `
-        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M12 12.75l-3-3m0 0l3-3m-3 3h7.5" />
-        </svg>
-      `;
-      downloadBtn.addEventListener('click', (e) => {
-        e.stopPropagation(); // Prevent playback trigger
-        handleSingleDownload(globalIndex);
-      });
-
-      actions.appendChild(downloadBtn);
-
-      messageDiv.appendChild(badge);
-      messageDiv.appendChild(wrapper);
-      messageDiv.appendChild(actions);
-
-      // Remove the direct click listener on messageDiv, delegate to wrapper
-      // messageDiv.addEventListener('click', () => { ... });
-
-      messagesListDiv.appendChild(messageDiv);
-    });
-  }
+  updateActiveMessageCard();
 }
 
 async function playMessage(index) {
-  // Optimistic UI update
-  const items = messagesListDiv.querySelectorAll('.message-item');
-  items.forEach(item => item.classList.remove('active'));
-  if (items[index]) items[index].classList.add('active');
+  const text = allMessages[index];
+  if (typeof text !== 'string' || !text.trim()) {
+    showError('That response is empty. Scan the conversation again and retry.');
+    return;
+  }
+
+  clearNotice();
+  activeMessageIndex = index;
+  updateActiveMessageCard();
 
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    console.log(`Sending play request for index: ${index}`);
-    await chrome.tabs.sendMessage(tabs[0].id, {
-      action: 'start',
-      settings: {
-        voiceName: voiceSelect.value,
-        rate: parseFloat(rateInput.value),
-        source: ttsSource.value,
-        apiKey: apiKeyInput.value,
-        startIndex: index,
-        playOnce: true
-      }
+    const response = await sendToActiveChat({
+      action: 'playMessage',
+      text,
+      settings: getReaderSettings()
     });
-    // status update happens via message listener
+    if (!response || !response.success) throw new Error(response?.error || 'That response could not be played.');
+    currentStatus = response.status || currentStatus;
+    updateUI();
   } catch (error) {
-    console.error('Error playing specific message:', error);
+    activeMessageIndex = null;
+    updateActiveMessageCard();
+    showError(error.message || 'Could not play that response.');
   }
 }
 
-async function handleSingleDownload(index) {
+async function handleSingleDownload(index, button) {
+  const text = allMessages[index];
+  if (typeof text !== 'string' || !text.trim()) {
+    showError('That response is empty. Scan the conversation again and retry.');
+    return;
+  }
+
+  clearNotice();
+  const originalMarkup = button.innerHTML;
+  button.disabled = true;
+  button.setAttribute('aria-label', `Preparing download for response ${index + 1}`);
+  button.innerHTML = '<span aria-hidden="true">…</span>';
+
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    await chrome.tabs.sendMessage(tabs[0].id, {
+    const response = await sendToActiveChat({
       action: 'downloadSegment',
-      index: index,
-      settings: {
-        voiceName: voiceSelect.value,
-        rate: parseFloat(rateInput.value),
-        source: ttsSource.value,
-        apiKey: apiKeyInput.value,
-        lang: voiceSelect.selectedOptions[0]?.dataset.lang,
-        autoPlay: autoPlayCheckbox.checked
-      }
+      index,
+      text,
+      settings: getReaderSettings()
     });
+    if (!response || !response.success) throw new Error(response?.error || 'The response download could not be created.');
   } catch (error) {
-    console.error('Error requesting single download:', error);
-    showError('Failed to start download.');
+    showError(error.message || 'Could not download that response.');
+  } finally {
+    button.disabled = false;
+    button.setAttribute('aria-label', `Download response ${index + 1}`);
+    button.innerHTML = originalMarkup;
   }
 }
 
-// Show error message
 function showError(message) {
-  statusDiv.textContent = message;
-  statusDiv.className = 'status error';
-  setTimeout(() => {
-    updateStatus();
-  }, 3000);
+  clearOperationStatus();
+  const nextMessage = String(message || 'Something went wrong. Try again.');
+  if (!noticeDiv.hidden && noticeDiv.textContent === nextMessage) return;
+  noticeDiv.textContent = nextMessage;
+  noticeDiv.hidden = false;
+  noticeDiv.dataset.state = 'error';
+  updateUI();
+}
+
+function clearNotice() {
+  noticeDiv.textContent = '';
+  noticeDiv.hidden = true;
+  delete noticeDiv.dataset.state;
+}
+
+function showOperationStatus(text, state = 'processing', clearAfterMs = 0) {
+  if (operationStatusTimeout) {
+    clearTimeout(operationStatusTimeout);
+    operationStatusTimeout = null;
+  }
+
+  const nextStatus = { text, state };
+  operationStatus = nextStatus;
+  updateUI();
+
+  if (clearAfterMs > 0) {
+    operationStatusTimeout = setTimeout(() => {
+      if (operationStatus !== nextStatus) return;
+      operationStatus = null;
+      operationStatusTimeout = null;
+      updateUI();
+    }, clearAfterMs);
+  }
+}
+
+function clearOperationStatus() {
+  if (operationStatusTimeout) {
+    clearTimeout(operationStatusTimeout);
+    operationStatusTimeout = null;
+  }
+  operationStatus = null;
 }
 
 // Listen for messages from content script
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message.type !== 'string') return;
+  if (sender.tab && (activeTabId === null || sender.tab.id !== activeTabId)) return;
+
   switch (message.type) {
     case 'started':
-      currentStatus.isPlaying = true;
-      currentStatus.isPaused = false;
-      currentStatus.totalMessages = message.count;
-      currentStatus.currentMessage = (message.startIndex || 0) + 1;
+      clearOperationStatus();
+      currentStatus = {
+        ...currentStatus,
+        isPlaying: true,
+        isPaused: false,
+        completed: false,
+        totalMessages: message.count,
+        currentMessage: (message.startIndex || 0) + 1
+      };
+      activeMessageIndex = null;
       updateUI();
       break;
     case 'progress':
-      // Real-time progress update
       if (message.status) {
-        currentStatus = message.status;
+        currentStatus = { ...message.status, completed: false };
         updateUI();
       }
       break;
     case 'paused':
-      currentStatus.isPaused = true;
+      currentStatus = { ...currentStatus, isPlaying: true, isPaused: true, completed: false };
       updateUI();
       break;
     case 'resumed':
-      currentStatus.isPaused = false;
+      currentStatus = { ...currentStatus, isPlaying: true, isPaused: false, completed: false };
       updateUI();
       break;
     case 'stopped':
-      currentStatus.isPlaying = false;
-      currentStatus.isPaused = false;
-      currentStatus.currentMessage = 0;
-      currentStatus.currentChunk = 0;
+      currentStatus = {
+        ...currentStatus,
+        isPlaying: false,
+        isPaused: false,
+        completed: false,
+        currentMessage: 0,
+        currentChunk: 0
+      };
+      activeMessageIndex = null;
       updateUI();
       break;
     case 'complete':
-      currentStatus.isPlaying = false;
-      currentStatus.isPaused = false;
-      currentStatus.currentMessage = 0;
-      statusDiv.textContent = 'Reading Complete';
-      statusDiv.className = 'status complete';
+      currentStatus = {
+        ...currentStatus,
+        isPlaying: false,
+        isPaused: false,
+        completed: true,
+        currentMessage: 0
+      };
+      activeMessageIndex = null;
       updateUI();
       break;
     case 'noMessages':
+      currentStatus = { ...currentStatus, isPlaying: false, isPaused: false, completed: false };
+      activeMessageIndex = null;
       showError('No "ChatGPT said:" messages found on this page.');
+      updateUI();
       break;
     case 'warning':
-      statusDiv.textContent = message.message || 'Warning';
-      statusDiv.className = 'status paused';
-      setTimeout(() => {
-        updateStatus();
-      }, 5000);
+      showOperationStatus(message.message || 'Warning', 'paused', 5000);
       break;
     case 'error':
+      if (message.status) currentStatus = { ...message.status, completed: false };
+      if (!currentStatus.isPlaying) activeMessageIndex = null;
       showError(message.error || 'An error occurred during reading.');
-      // Reset download button if it was active
-      const dBtn = document.getElementById('downloadBtn');
-      if (dBtn.disabled) {
-        dBtn.textContent = 'Download ZIP';
-        dBtn.disabled = false;
-      }
-      // Reset export button if it was active
-      if (exportChatBtn && exportChatBtn.disabled) {
-        exportChatBtn.textContent = 'Export';
-        exportChatBtn.disabled = false;
-      }
+      updateUI();
       break;
     case 'downloadProgress':
-      statusDiv.textContent = message.message;
-      statusDiv.className = 'status processing';
+      showOperationStatus(message.message || 'Preparing download…');
       break;
     case 'downloadComplete':
-      statusDiv.textContent = 'Download Complete!';
-      statusDiv.className = 'status complete';
-      const dlBtn = document.getElementById('downloadBtn');
-      dlBtn.textContent = 'Download ZIP';
-      dlBtn.disabled = false;
-      if (exportChatBtn) {
-        exportChatBtn.textContent = 'Export';
-        exportChatBtn.disabled = false;
-      }
-      setTimeout(() => {
-        updateStatus(); // Reset to ready/playing state
-      }, 3000);
+      showOperationStatus('Download complete', 'complete', 3000);
       break;
 
     case 'newMessageFound':
-      // Auto-add new message to the list
-      allMessages.push(message.text);
+      if (typeof message.text !== 'string' || !message.text.trim()) break;
 
-      // Update count
-      messageCountDiv.textContent = `Found ${allMessages.length} message(s)`;
-
-      // Refresh list if we are on the last page or just auto-update
-      // If we are on the last page, we might want to show it? 
-      // For simplicity, just re-render if we are on the page that would show this new item
-      const totalPages = Math.ceil(allMessages.length / ITEMS_PER_PAGE);
-      if (currentPage === totalPages) {
-        renderCurrentPage();
+      const existingIndex = message.messageId ? liveMessageIndexes.get(message.messageId) : undefined;
+      if (existingIndex !== undefined) {
+        allMessages[existingIndex] = message.text;
+      } else {
+        const wasOnLastPage = currentPage === Math.max(1, Math.ceil(getFilteredMessages().length / ITEMS_PER_PAGE));
+        const nextIndex = allMessages.length;
+        allMessages.push(message.text);
+        if (message.messageId) liveMessageIndexes.set(message.messageId, nextIndex);
+        if (wasOnLastPage) currentPage = Math.max(1, Math.ceil(getFilteredMessages().length / ITEMS_PER_PAGE));
       }
+      renderCurrentPage();
       break;
   }
 });
 
 async function handleOpenOverlay() {
+  const originalText = overlayBtn.textContent;
+  overlayBtn.disabled = true;
+  overlayBtn.textContent = 'Opening…';
+  clearNotice();
   try {
     const response = await chrome.runtime.sendMessage({ action: 'openOverlay' });
-    if (chrome.runtime.lastError) {
-      console.error("Runtime error sending openOverlay:", chrome.runtime.lastError);
-      return;
-    }
-    console.log("Overlay toggle response:", response);
-
-    if (!response) {
-      alert("Please reload the extension to enable the overlay (Background script outdated).");
-    } else if (!response.success) {
-      console.error("Overlay error:", response.error);
-    }
-  } catch (e) {
-    console.error("Exception in handleOpenOverlay:", e);
-    alert("Error opening overlay. Check console.");
+    if (!response?.success) throw new Error(response?.error || 'Captions could not be opened. Reload the extension and try again.');
+  } catch (error) {
+    showError(error.message || 'Could not open captions.');
+  } finally {
+    overlayBtn.disabled = false;
+    overlayBtn.textContent = originalText;
   }
 }
 
@@ -833,19 +816,18 @@ async function handleExportChat() {
   const originalText = exportChatBtn.textContent;
   exportChatBtn.textContent = 'Exporting...';
   exportChatBtn.disabled = true;
+  clearNotice();
 
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    await chrome.tabs.sendMessage(tabs[0].id, {
+    const response = await sendToActiveChat({
       action: 'exportChat',
       format: exportFormat.value
     });
-    // Status updates come via onMessage (downloadProgress / downloadComplete)
+    if (!response || !response.success) throw new Error(response?.error || 'The conversation could not be exported.');
   } catch (error) {
-    console.error('Error exporting chat:', error);
-    showError('Failed to export chat. Make sure you are on a ChatGPT page.');
+    showError(error.message || 'Could not export this conversation.');
+  } finally {
     exportChatBtn.textContent = originalText;
     exportChatBtn.disabled = false;
   }
 }
-
